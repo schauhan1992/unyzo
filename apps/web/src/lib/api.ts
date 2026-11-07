@@ -1,0 +1,107 @@
+import 'server-only';
+import { cookies } from 'next/headers';
+
+export const SESSION_COOKIE = 'unyzo_session';
+export const ORGANIZATION_COOKIE = 'unyzo_organization';
+
+function apiBaseUrl(): string {
+  const configured = process.env['API_BASE_URL'];
+  if (configured) return configured;
+  if (process.env['NODE_ENV'] === 'production') {
+    throw new Error('API_BASE_URL is required in production');
+  }
+  return 'http://127.0.0.1:4000';
+}
+
+/** Failures stay distinct so that each screen can say what actually happened (PRD DO 16). */
+export type ApiResult<T> =
+  | { kind: 'ok'; data: T }
+  | { kind: 'unauthenticated' }
+  | { kind: 'forbidden' }
+  | { kind: 'unavailable' }
+  | { kind: 'error'; correlationId: string | null };
+
+interface RequestOptions {
+  organizationId?: string;
+  method?: 'GET' | 'POST';
+  body?: unknown;
+}
+
+/** Runs on the server only. The bearer token never reaches browser JavaScript. */
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<ApiResult<T>> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const headers: Record<string, string> = {};
+  if (token) headers['authorization'] = `Bearer ${token}`;
+  if (options.organizationId) headers['x-organization-id'] = options.organizationId;
+  if (options.body !== undefined) headers['content-type'] = 'application/json';
+
+  const init: RequestInit = {
+    method: options.method ?? 'GET',
+    headers,
+    cache: 'no-store',
+    ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+  };
+  let response: Response;
+  try {
+    response = await fetch(`${apiBaseUrl()}${path}`, init);
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  if (response.ok) return { kind: 'ok', data: (await response.json()) as T };
+  if (response.status === 401) return { kind: 'unauthenticated' };
+  if (response.status === 403) return { kind: 'forbidden' };
+  if (response.status === 404 && options.method === undefined) return { kind: 'unavailable' };
+  return { kind: 'error', correlationId: response.headers.get('x-correlation-id') };
+}
+
+export interface Me {
+  user: { id: string; email: string; displayName: string };
+  memberships: { organizationId: string; organizationName: string; organizationType: string }[];
+}
+
+export interface CurrentOrganization {
+  id: string;
+  name: string;
+  type: string;
+  status: string;
+  countryCode: string;
+  currency: string;
+  permissions: string[];
+}
+
+export interface Member {
+  id: string;
+  displayName: string;
+  email: string;
+  status: string;
+  roles: string[];
+}
+
+export interface AuditEvent {
+  id: string;
+  action: string;
+  outcome: 'ALLOWED' | 'DENIED';
+  actorUserId: string | null;
+  occurredAt: string;
+}
+
+export interface DevUser {
+  subject: string;
+  label: string;
+}
+
+/** The signed-in user and their selected organization, falling back to their first one. */
+export async function loadSession(): Promise<ApiResult<{ me: Me; organizationId: string | null }>> {
+  const me = await apiRequest<Me>('/v1/me');
+  if (me.kind !== 'ok') return me;
+  const selected = (await cookies()).get(ORGANIZATION_COOKIE)?.value;
+  const memberships = me.data.memberships;
+  const match = memberships.find((m) => m.organizationId === selected);
+  return {
+    kind: 'ok',
+    data: { me: me.data, organizationId: (match ?? memberships[0])?.organizationId ?? null },
+  };
+}

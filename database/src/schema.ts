@@ -1,0 +1,114 @@
+import { sql } from 'drizzle-orm';
+import { jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+
+/**
+ * Typed query layer only. database/migrations/*.sql is the source of truth for the schema
+ * (constraints, RLS, triggers); a test fails if these definitions drift from the migrated database.
+ */
+const timestamptz = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
+
+export const ORGANIZATION_TYPES = ['BUSINESS', 'MSP', 'RESELLER', 'DISTRIBUTOR'] as const;
+export type OrganizationType = (typeof ORGANIZATION_TYPES)[number];
+
+export const organizations = pgTable('organizations', {
+  id: uuid('id').primaryKey(),
+  name: text('name').notNull(),
+  type: text('type').notNull().$type<OrganizationType>(),
+  status: text('status').notNull().default('ACTIVE'),
+  countryCode: text('country_code').notNull(),
+  currency: text('currency').notNull(),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const users = pgTable('users', {
+  id: uuid('id').primaryKey(),
+  email: text('email').notNull(),
+  displayName: text('display_name').notNull(),
+  status: text('status').notNull().default('ACTIVE'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const externalIdentities = pgTable('external_identities', {
+  issuer: text('issuer').notNull(),
+  subject: text('subject').notNull(),
+  userId: uuid('user_id').notNull(),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+});
+
+export const organizationMembers = pgTable('organization_members', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  status: text('status').notNull().default('ACTIVE'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const roles = pgTable('roles', {
+  id: uuid('id').primaryKey(),
+  code: text('code').notNull(),
+  scope: text('scope').notNull(),
+});
+
+export const permissions = pgTable('permissions', {
+  id: uuid('id').primaryKey(),
+  code: text('code').notNull(),
+});
+
+export const rolePermissions = pgTable('role_permissions', {
+  roleId: uuid('role_id').notNull(),
+  permissionId: uuid('permission_id').notNull(),
+});
+
+export const roleAssignments = pgTable('role_assignments', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  membershipId: uuid('membership_id').notNull(),
+  roleId: uuid('role_id').notNull(),
+  roleScope: text('role_scope').notNull().default('ORGANIZATION'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+});
+
+export const organizationRelationships = pgTable('organization_relationships', {
+  id: uuid('id').primaryKey(),
+  providerOrgId: uuid('provider_org_id').notNull(),
+  customerOrgId: uuid('customer_org_id').notNull(),
+  type: text('type').notNull(),
+  status: text('status').notNull().default('PENDING'),
+  expiresAt: timestamptz('expires_at'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const accessGrants = pgTable('access_grants', {
+  id: uuid('id').primaryKey(),
+  relationshipId: uuid('relationship_id').notNull(),
+  providerOrgId: uuid('provider_org_id').notNull(),
+  customerOrgId: uuid('customer_org_id').notNull(),
+  principalMembershipId: uuid('principal_membership_id').notNull(),
+  actions: text('actions').array().notNull(),
+  resources: jsonb('resources')
+    .notNull()
+    .default(sql`'[]'::jsonb`),
+  validUntil: timestamptz('valid_until').notNull(),
+  grantedByUserId: uuid('granted_by_user_id').notNull(),
+  revokedAt: timestamptz('revoked_at'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+});
+
+export const auditEvents = pgTable('audit_events', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  actorUserId: uuid('actor_user_id'),
+  action: text('action').notNull(),
+  outcome: text('outcome').notNull().$type<'ALLOWED' | 'DENIED'>(),
+  targetType: text('target_type'),
+  targetId: text('target_id'),
+  correlationId: text('correlation_id').notNull(),
+  metadata: jsonb('metadata')
+    .notNull()
+    .default(sql`'{}'::jsonb`),
+  occurredAt: timestamptz('occurred_at').notNull().defaultNow(),
+});

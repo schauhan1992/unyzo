@@ -1,0 +1,119 @@
+# Unyzo
+
+Microsoft 365 license visibility, optimization and migration orchestration for businesses and managed
+service providers.
+
+**Status: Phase 0, first slice.** This covers organizations, members, tenant isolation, authorization
+and audit basics. There is no Microsoft integration yet. See [Known gaps](#known-gaps).
+
+## Requirements
+
+- Node.js 24 or later, with Corepack (included with Node)
+- Docker, for local PostgreSQL
+
+## Setup
+
+Enable pnpm once for your user. If `corepack enable` reports a permissions error on Windows, add
+`--install-directory "$APPDATA/npm"`, and create that folder first if it doesn't exist.
+
+```bash
+corepack enable pnpm
+```
+
+```bash
+cp .env.example .env
+```
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm db:up
+```
+
+```bash
+pnpm db:bootstrap
+```
+
+```bash
+pnpm db:migrate
+```
+
+```bash
+pnpm db:seed
+```
+
+## Run locally
+
+Run each of these in its own terminal, then open <http://127.0.0.1:3100>. The sign-in page lists
+synthetic demo users.
+
+```bash
+pnpm dev:api
+```
+
+```bash
+pnpm dev:web
+```
+
+| Demo user | Shows                                                                                                                          |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Asha      | Owner of Acme: full organization view                                                                                          |
+| Ravi      | Read-only auditor at Acme: can read the audit log, cannot manage members                                                       |
+| Nia       | Owner of Northwind: sees nothing from Acme                                                                                     |
+| Tej       | Technician at Bluebridge MSP: no audit access, and no access to Acme even though Bluebridge has an active relationship with it |
+
+## Checks
+
+| Command                 | What it does                                        |
+| ----------------------- | --------------------------------------------------- |
+| `pnpm format:check`     | Prettier                                            |
+| `pnpm lint`             | ESLint with strict TypeScript rules                 |
+| `pnpm typecheck`        | TypeScript for all projects                         |
+| `pnpm build`            | Production build of the API, packages and web app   |
+| `pnpm test`             | All tests. Needs `pnpm db:up`                       |
+| `pnpm test:unit`        | Tests that need no database                         |
+| `pnpm test:integration` | API, row-level security and pooled-connection tests |
+| `pnpm test:coverage`    | All tests, with a report in `coverage/`             |
+
+Integration tests drop and recreate a database named `unyzo_test`. They refuse to do this on a
+non-local server. Your development database `unyzo` is not touched.
+
+## Migrations
+
+Migrations are hand-written SQL in `database/migrations`, numbered and forward-only.
+
+- Add a new file for every change. The runner refuses to continue if an applied migration was edited.
+- Every new table must have forced row-level security with policies, or be added deliberately to the
+  allowlist in `tests/security/rls-policies.test.ts`. That test fails until you decide.
+- Update `database/src/schema.ts` to match. A drift test compares it with the migrated database.
+
+## Layout
+
+```text
+apps/api              NestJS API
+apps/web              Next.js web app
+packages/authorization  Permission registry and role policies
+packages/tenancy        Transaction-local tenant context
+packages/auth           OIDC and local development token validation
+packages/auditing       Audit event writers
+database              SQL migrations, seeds and typed schema
+tests                 Unit, integration and security tests
+docs/adr              Architecture decisions
+```
+
+Start with [ADR-002](docs/adr/ADR-002-tenancy-and-rls.md) to understand how tenant isolation works.
+
+## Known gaps
+
+The following are not built yet:
+
+- **Sign-in:** real OIDC sign-in in the web app, MFA and session management (UNY-003). The API can
+  validate OIDC tokens, but this has only been tested with locally generated keys.
+- **Infrastructure:** Azure Key Vault (UNY-007), Terraform, and telemetry.
+- **Reliability:** the outbox (UNY-008), idempotency keys on organization creation, and rate limiting.
+- **Product controls:** feature flags (UNY-009), invitations and registration.
+- **API contract:** OpenAPI generation and its drift check (PRD 11.2).
+- **Partner access:** grants exist as data, but they are never evaluated, so partners are always
+  denied (UNY-031).

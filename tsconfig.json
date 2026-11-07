@@ -1,0 +1,12 @@
+{
+  "files": [],
+  "references": [
+    { "path": "database" },
+    { "path": "packages/authorization" },
+    { "path": "packages/tenancy" },
+    { "path": "packages/auth" },
+    { "path": "packages/auditing" },
+    { "path": "apps/api" },
+    { "path": "tests" }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "rootDir": ".", "outDir": "dist" },
+  "include": ["unit", "integration", "security", "support"],
+  "references": [
+    { "path": "../apps/api" },
+    { "path": "../database" },
+    { "path": "../packages/auditing" },
+    { "path": "../packages/auth" },
+    { "path": "../packages/authorization" },
+    { "path": "../packages/tenancy" }
+  ]
+}
