@@ -3,3 +3,7 @@ packages:
   - packages/*
   - database
   - tests
+
+# Dependency install scripts stay off unless reviewed. esbuild's only validates its binary.
+allowBuilds:
+  esbuild: false
