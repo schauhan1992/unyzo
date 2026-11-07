@@ -335,14 +335,39 @@ describe('member suspension', () => {
     const firstMember = await fixtures.member(organization, first.id, 'business_owner');
     const secondMember = await fixtures.member(organization, second.id, 'business_owner');
 
-    const results = await Promise.all([
-      api()
-        .post(`/v1/organizations/current/members/${secondMember}/suspend`)
-        .set(as(first, organization)),
-      api()
-        .post(`/v1/organizations/current/members/${firstMember}/suspend`)
-        .set(as(second, organization)),
-    ]);
+    // Holding the lock lets both requests pass the access guard and then queue, forcing a real race.
+    const lockHolder = await fixtures.admin.connect();
+    let results: { status: number }[];
+    try {
+      await lockHolder.query('BEGIN');
+      await lockHolder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `membership:${organization}`,
+      ]);
+      const pending = Promise.all([
+        api()
+          .post(`/v1/organizations/current/members/${secondMember}/suspend`)
+          .set(as(first, organization)),
+        api()
+          .post(`/v1/organizations/current/members/${firstMember}/suspend`)
+          .set(as(second, organization)),
+      ]);
+      await expect
+        .poll(
+          async () => {
+            const waiting = await fixtures.admin.query<{ count: string }>(
+              `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`,
+            );
+            return waiting.rows[0]?.count;
+          },
+          { timeout: 10_000 },
+        )
+        .toBe('2');
+      await lockHolder.query('COMMIT');
+      results = await pending;
+    } finally {
+      await lockHolder.query('ROLLBACK');
+      lockHolder.release();
+    }
     expect(results.map((r) => r.status).sort()).toEqual([200, 403]);
     const { rows } = await fixtures.admin.query<{ active: string }>(
       `SELECT count(*) AS active FROM organization_members
