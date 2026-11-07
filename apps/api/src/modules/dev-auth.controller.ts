@@ -11,6 +11,7 @@ const DEV_USERS = [
   { subject: 'acme-auditor', label: 'Ravi, read-only auditor at Acme Widgets' },
   { subject: 'northwind-owner', label: 'Nia, owner of Northwind Traders' },
   { subject: 'bluebridge-tech', label: 'Tej, technician at Bluebridge MSP' },
+  { subject: 'platform-admin', label: 'Priya, Unyzo platform admin' },
 ] as const;
 
 const tokenRequest = z.strictObject({

@@ -64,6 +64,7 @@ pnpm dev:web
 | Ravi      | Read-only auditor at Acme: can read the audit log, cannot manage members                                                       |
 | Nia       | Owner of Northwind: sees nothing from Acme                                                                                     |
 | Tej       | Technician at Bluebridge MSP: no audit access, and no access to Acme even though Bluebridge has an active relationship with it |
+| Priya     | Unyzo platform admin: can manage feature flags, but sees no customer data                                                      |
 
 ## Checks
 
@@ -99,6 +100,7 @@ packages/authorization  Permission registry and role policies
 packages/tenancy        Transaction-local tenant context
 packages/auth           Microsoft Entra sign-in and local development tokens
 packages/auditing       Audit event writers
+packages/feature-flags  Flag list and evaluation
 database              SQL migrations, seeds and typed schema
 tests                 Unit, integration and security tests
 docs/adr              Architecture decisions
@@ -116,7 +118,7 @@ The following are not built yet:
   missing.
 - **Infrastructure:** Azure Key Vault (UNY-007), Terraform, and telemetry.
 - **Reliability:** the outbox (UNY-008), idempotency keys on organization creation, and rate limiting.
-- **Product controls:** feature flags (UNY-009), invitations and registration.
+- **Product controls:** invitations and registration. Feature flags work, but the platform audit log has no screen yet, and only `public_enrollment` gates anything today.
 - **API contract:** OpenAPI generation and its drift check (PRD 11.2).
 - **Partner access:** grants exist as data, but they are never evaluated, so partners are always
   denied (UNY-031).

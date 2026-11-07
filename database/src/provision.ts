@@ -102,3 +102,45 @@ export async function provisionEntraUser(
     await client.end();
   }
 }
+
+/** Operator tool that makes a user a platform admin. The application itself cannot do this. */
+export async function grantPlatformRole(
+  adminDatabaseUrl: string,
+  input: { userId: string; roleCode: string; operator: string },
+): Promise<void> {
+  const client = new pg.Client({ connectionString: adminDatabaseUrl });
+  await client.connect();
+  try {
+    await client.query('BEGIN');
+    const user = await client.query('SELECT 1 FROM users WHERE id = $1', [input.userId]);
+    if (user.rowCount === 0) throw new Error('User not found');
+    const role = await client.query<{ id: string }>(
+      `SELECT id FROM roles WHERE code = $1 AND scope = 'PLATFORM'`,
+      [input.roleCode],
+    );
+    const roleId = role.rows[0]?.id;
+    if (!roleId) throw new Error(`Unknown platform role: ${input.roleCode}`);
+    await client.query(
+      `INSERT INTO platform_role_assignments (id, user_id, role_id, granted_by)
+       VALUES ($1, $2, $3, $4) ON CONFLICT (user_id, role_id) DO NOTHING`,
+      [randomUUID(), input.userId, roleId, input.operator],
+    );
+    await client.query(
+      `INSERT INTO platform_audit_events
+         (id, action, outcome, target_type, target_id, correlation_id, metadata)
+       VALUES ($1, 'platform.role.granted', 'ALLOWED', 'user', $2, $3, $4)`,
+      [
+        randomUUID(),
+        input.userId,
+        `operator-${randomUUID()}`,
+        JSON.stringify({ operator: input.operator, role: input.roleCode }),
+      ],
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    await client.end();
+  }
+}

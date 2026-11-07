@@ -126,6 +126,18 @@ export function organizationPermissionsForRoles(roleCodes: readonly string[]): S
   return granted;
 }
 
+/** The platform counterpart: organization-scoped and unknown roles contribute nothing. */
+export function platformPermissionsForRoles(roleCodes: readonly string[]): Set<Permission> {
+  const granted = new Set<Permission>();
+  for (const code of roleCodes) {
+    if (!isRoleCode(code)) continue;
+    const role: RoleDefinition = ROLES[code];
+    if (role.scope !== 'PLATFORM') continue;
+    for (const permission of role.permissions) granted.add(permission);
+  }
+  return granted;
+}
+
 export function hasPermission(granted: ReadonlySet<Permission>, required: Permission): boolean {
   return granted.has(required);
 }

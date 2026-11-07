@@ -3,7 +3,6 @@ import type { Permission } from '@unyzo/authorization';
 import { ORGANIZATION_TYPES } from '@unyzo/database';
 import type { TrustedTenantContext } from '@unyzo/tenancy';
 import { z } from 'zod';
-import type { ApiConfig } from '../config.js';
 import { AuthenticatedOnly, RequirePermission } from '../http/access.js';
 import { ApiError } from '../http/errors.js';
 import {
@@ -14,7 +13,7 @@ import {
   type Actor,
 } from '../http/request.js';
 import { ZodPipe } from '../http/zod.pipe.js';
-import { API_CONFIG } from '../tokens.js';
+import { FeatureFlagsService } from './feature-flags.service.js';
 import { OrganizationsService } from './organizations.service.js';
 
 // Strict schemas reject unknown fields. A forged organization_id fails validation, and the tenant
@@ -30,19 +29,21 @@ const createOrganization = z.strictObject({
 export class OrganizationsController {
   constructor(
     @Inject(OrganizationsService) private readonly organizations: OrganizationsService,
-    @Inject(API_CONFIG) private readonly config: ApiConfig,
+    @Inject(FeatureFlagsService) private readonly flags: FeatureFlagsService,
   ) {}
 
   @AuthenticatedOnly()
   @Post()
-  create(
+  async create(
     @CurrentActor() actor: Actor,
     @Body(new ZodPipe(createOrganization)) body: z.output<typeof createOrganization>,
     @CorrelationId() correlationId: string,
   ) {
-    if (!this.config.ORG_SELF_SERVICE_ENABLED) {
-      throw new ApiError(403, 'FEATURE_DISABLED', 'Unyzo is invite-only at the moment');
-    }
+    const open = await this.flags.isEnabledForUser(actor.userId, 'public_enrollment', {
+      countryCode: body.countryCode,
+      organizationType: body.type,
+    });
+    if (!open) throw new ApiError(403, 'FEATURE_DISABLED', 'Unyzo is invite-only at the moment');
     return this.organizations.create(actor.userId, body, correlationId);
   }
 
@@ -53,7 +54,11 @@ export class OrganizationsController {
     @CurrentPermissions() permissions: ReadonlySet<Permission>,
   ) {
     const organization = await this.organizations.getCurrent(tenant);
-    return { ...organization, permissions: [...permissions].sort() };
+    return {
+      ...organization,
+      permissions: [...permissions].sort(),
+      features: await this.flags.enabledForOrganization(tenant, organization),
+    };
   }
 
   @RequirePermission('org.read')

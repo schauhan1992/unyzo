@@ -22,6 +22,7 @@
     "db:migrate": "pnpm --filter @unyzo/database migrate",
     "db:seed": "pnpm --filter @unyzo/database seed",
     "db:provision-user": "pnpm --filter @unyzo/database provision-user",
+    "db:grant-platform-role": "pnpm --filter @unyzo/database grant-platform-role",
     "dev:api": "pnpm --filter @unyzo/api dev",
     "dev:web": "pnpm --filter @unyzo/web dev"
   },

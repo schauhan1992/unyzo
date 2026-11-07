@@ -55,10 +55,6 @@ describe('API configuration', () => {
     expect(() => loadConfig(database)).toThrow(/AUTH_PROVIDER/);
   });
 
-  it('keeps self-service organization creation off by default', () => {
-    expect(loadConfig({ ...database, ...dev }).ORG_SELF_SERVICE_ENABLED).toBe(false);
-  });
-
   it('never echoes secret values in validation errors', () => {
     let message = '';
     try {

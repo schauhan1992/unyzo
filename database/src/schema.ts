@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * Typed query layer only. database/migrations/*.sql is the source of truth for the schema
@@ -122,4 +122,43 @@ export const sessions = pgTable('sessions', {
   createdAt: timestamptz('created_at').notNull().defaultNow(),
   expiresAt: timestamptz('expires_at').notNull(),
   revokedAt: timestamptz('revoked_at'),
+});
+
+export const platformRoleAssignments = pgTable('platform_role_assignments', {
+  id: uuid('id').primaryKey(),
+  userId: uuid('user_id').notNull(),
+  roleId: uuid('role_id').notNull(),
+  roleScope: text('role_scope').notNull().default('PLATFORM'),
+  grantedBy: text('granted_by').notNull(),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+});
+
+export const featureFlags = pgTable('feature_flags', {
+  key: text('key').primaryKey(),
+  enabled: boolean('enabled').notNull().default(false),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const featureFlagOverrides = pgTable('feature_flag_overrides', {
+  id: uuid('id').primaryKey(),
+  flagKey: text('flag_key').notNull(),
+  targetType: text('target_type').notNull(),
+  targetValue: text('target_value').notNull(),
+  enabled: boolean('enabled').notNull(),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const platformAuditEvents = pgTable('platform_audit_events', {
+  id: uuid('id').primaryKey(),
+  actorUserId: uuid('actor_user_id'),
+  action: text('action').notNull(),
+  outcome: text('outcome').notNull().$type<'ALLOWED' | 'DENIED'>(),
+  targetType: text('target_type'),
+  targetId: text('target_id'),
+  correlationId: text('correlation_id').notNull(),
+  metadata: jsonb('metadata')
+    .notNull()
+    .default(sql`'{}'::jsonb`),
+  occurredAt: timestamptz('occurred_at').notNull().defaultNow(),
 });

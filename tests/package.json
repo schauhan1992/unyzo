@@ -12,6 +12,7 @@
     "@unyzo/auth": "workspace:*",
     "@unyzo/authorization": "workspace:*",
     "@unyzo/database": "workspace:*",
+    "@unyzo/feature-flags": "workspace:*",
     "@unyzo/tenancy": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "jose": "^6.2.15",

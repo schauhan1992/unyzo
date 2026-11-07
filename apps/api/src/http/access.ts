@@ -7,17 +7,19 @@ import {
   SetMetadata,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { recordDenied } from '@unyzo/auditing';
+import { recordDenied, recordPlatformDenied } from '@unyzo/auditing';
 import type { AuthProvider } from '@unyzo/auth';
 import {
   hasPermission,
   organizationPermissionsForRoles,
+  platformPermissionsForRoles,
   type Permission,
 } from '@unyzo/authorization';
 import {
   externalIdentities,
   organizationMembers,
   organizations,
+  platformRoleAssignments,
   roleAssignments,
   roles,
   users,
@@ -36,7 +38,10 @@ import { ApiError } from './errors.js';
 import type { Actor, UnyzoRequest } from './request.js';
 
 type AccessPolicy =
-  { kind: 'public' } | { kind: 'authenticated' } | { kind: 'permission'; permission: Permission };
+  | { kind: 'public' }
+  | { kind: 'authenticated' }
+  | { kind: 'permission'; permission: Permission }
+  | { kind: 'platform'; permission: Permission };
 
 const POLICY_KEY = 'unyzo:access-policy';
 
@@ -48,6 +53,22 @@ export const AuthenticatedOnly = () =>
 
 export const RequirePermission = (permission: Permission) =>
   SetMetadata(POLICY_KEY, { kind: 'permission', permission } satisfies AccessPolicy);
+
+/** Platform routes never use an organization, and platform roles give no tenant access (ADR-005). */
+export const RequirePlatformPermission = (permission: Permission) =>
+  SetMetadata(POLICY_KEY, { kind: 'platform', permission } satisfies AccessPolicy);
+
+/** The platform permissions a user holds. Reads the database, so removal applies immediately. */
+export function loadPlatformPermissions(pool: pg.Pool, userId: string): Promise<Set<Permission>> {
+  return withUserTransaction(pool, userId, async (db) => {
+    const rows = await db
+      .select({ code: roles.code })
+      .from(platformRoleAssignments)
+      .innerJoin(roles, eq(roles.id, platformRoleAssignments.roleId))
+      .where(eq(platformRoleAssignments.userId, userId));
+    return platformPermissionsForRoles(rows.map((row) => row.code));
+  });
+}
 
 export function bearerToken(request: UnyzoRequest): string | null {
   const [scheme, token, ...rest] = (request.header('authorization') ?? '').split(' ');
@@ -80,8 +101,32 @@ export class AccessGuard implements CanActivate {
     request.actor = actor;
     if (policy.kind === 'authenticated') return true;
 
-    await this.authorizeTenant(request, actor, policy.permission);
+    if (policy.kind === 'platform') {
+      await this.authorizePlatform(request, actor, policy.permission);
+    } else {
+      await this.authorizeTenant(request, actor, policy.permission);
+    }
     return true;
+  }
+
+  private async authorizePlatform(
+    request: UnyzoRequest,
+    actor: Actor,
+    required: Permission,
+  ): Promise<void> {
+    const permissions = await loadPlatformPermissions(this.pool, actor.userId);
+    if (hasPermission(permissions, required)) return;
+    try {
+      await recordPlatformDenied(this.pool, actor.userId, {
+        action: 'platform.access.denied',
+        correlationId: request.correlationId,
+        metadata: { requiredPermission: required, method: request.method },
+      });
+    } catch (error) {
+      const name = error instanceof Error ? error.name : 'Unknown';
+      this.logger.error(`Could not audit a denial correlationId=${request.correlationId} ${name}`);
+    }
+    throw new ApiError(403, 'PERMISSION_DENIED', 'You do not have permission to do this');
   }
 
   private async authenticate(request: UnyzoRequest): Promise<Actor> {

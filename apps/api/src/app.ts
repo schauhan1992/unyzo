@@ -23,6 +23,8 @@ import { HealthController } from './modules/health.controller.js';
 import { MeController } from './modules/me.controller.js';
 import { OrganizationsController } from './modules/organizations.controller.js';
 import { OrganizationsService } from './modules/organizations.service.js';
+import { FeatureFlagsService } from './modules/feature-flags.service.js';
+import { PlatformFeatureFlagsController } from './modules/platform-feature-flags.controller.js';
 import { SessionsService } from './modules/sessions.service.js';
 import { API_CONFIG, AUTH_PROVIDER, ENTRA_FETCH, PG_POOL } from './tokens.js';
 
@@ -50,6 +52,7 @@ class AppModule {
         MeController,
         OrganizationsController,
         AuditController,
+        PlatformFeatureFlagsController,
         config.AUTH_PROVIDER === 'dev' ? DevAuthController : EntraAuthController,
       ],
       providers: [
@@ -82,6 +85,7 @@ class AppModule {
         },
         PoolLifecycle,
         OrganizationsService,
+        FeatureFlagsService,
         { provide: APP_GUARD, useClass: AccessGuard },
         { provide: APP_FILTER, useClass: ApiExceptionFilter },
       ],

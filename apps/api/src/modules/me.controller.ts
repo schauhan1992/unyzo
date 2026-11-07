@@ -3,7 +3,7 @@ import { organizationMembers, organizations, users } from '@unyzo/database';
 import { withUserTransaction } from '@unyzo/tenancy';
 import { and, asc, eq } from 'drizzle-orm';
 import type pg from 'pg';
-import { AuthenticatedOnly } from '../http/access.js';
+import { AuthenticatedOnly, loadPlatformPermissions } from '../http/access.js';
 import { CurrentActor, type Actor } from '../http/request.js';
 import { PG_POOL } from '../tokens.js';
 
@@ -13,8 +13,9 @@ export class MeController {
 
   @AuthenticatedOnly()
   @Get()
-  me(@CurrentActor() actor: Actor) {
-    return withUserTransaction(this.pool, actor.userId, async (db) => {
+  async me(@CurrentActor() actor: Actor) {
+    const platformPermissions = await loadPlatformPermissions(this.pool, actor.userId);
+    const profile = await withUserTransaction(this.pool, actor.userId, async (db) => {
       const [user] = await db
         .select({ id: users.id, email: users.email, displayName: users.displayName })
         .from(users)
@@ -37,5 +38,6 @@ export class MeController {
         .orderBy(asc(organizations.name));
       return { user, memberships };
     });
+    return { ...profile, platformPermissions: [...platformPermissions].sort() };
   }
 }

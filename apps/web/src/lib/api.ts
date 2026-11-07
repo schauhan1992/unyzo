@@ -32,7 +32,7 @@ export type ApiResult<T> =
 
 interface RequestOptions {
   organizationId?: string;
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
 }
 
@@ -59,6 +59,7 @@ export async function apiRequest<T>(
   } catch {
     return { kind: 'unavailable' };
   }
+  if (response.status === 204) return { kind: 'ok', data: undefined as T };
   if (response.ok) return { kind: 'ok', data: (await response.json()) as T };
   if (response.status === 401) return { kind: 'unauthenticated' };
   if (response.status === 403) return { kind: 'forbidden' };
@@ -69,6 +70,22 @@ export async function apiRequest<T>(
 export interface Me {
   user: { id: string; email: string; displayName: string };
   memberships: { organizationId: string; organizationName: string; organizationType: string }[];
+  platformPermissions: string[];
+}
+
+export interface FeatureFlagOverride {
+  id: string;
+  targetType: string;
+  targetValue: string;
+  enabled: boolean;
+}
+
+export interface FeatureFlag {
+  key: string;
+  enabled: boolean;
+  description: string;
+  inUse: boolean;
+  overrides: FeatureFlagOverride[];
 }
 
 export interface CurrentOrganization {

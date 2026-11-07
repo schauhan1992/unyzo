@@ -11,15 +11,23 @@ INSERT INTO users (id, email, display_name) VALUES
   ('20000000-0000-4000-8000-000000000001', 'asha.owner@acme.example.test', 'Asha (Acme owner)'),
   ('20000000-0000-4000-8000-000000000002', 'ravi.auditor@acme.example.test', 'Ravi (Acme auditor)'),
   ('20000000-0000-4000-8000-000000000003', 'nia.owner@northwind.example.test', 'Nia (Northwind owner)'),
-  ('20000000-0000-4000-8000-000000000004', 'tej.tech@bluebridge.example.test', 'Tej (Bluebridge technician)')
+  ('20000000-0000-4000-8000-000000000004', 'tej.tech@bluebridge.example.test', 'Tej (Bluebridge technician)'),
+  ('20000000-0000-4000-8000-000000000005', 'priya.admin@unyzo.example.test', 'Priya (Unyzo platform admin)')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO external_identities (issuer, subject, user_id) VALUES
   ('urn:unyzo:dev', 'acme-owner', '20000000-0000-4000-8000-000000000001'),
   ('urn:unyzo:dev', 'acme-auditor', '20000000-0000-4000-8000-000000000002'),
   ('urn:unyzo:dev', 'northwind-owner', '20000000-0000-4000-8000-000000000003'),
-  ('urn:unyzo:dev', 'bluebridge-tech', '20000000-0000-4000-8000-000000000004')
+  ('urn:unyzo:dev', 'bluebridge-tech', '20000000-0000-4000-8000-000000000004'),
+  ('urn:unyzo:dev', 'platform-admin', '20000000-0000-4000-8000-000000000005')
 ON CONFLICT (issuer, subject) DO NOTHING;
+
+-- Priya has a platform role and no organization membership, so she sees no customer data.
+INSERT INTO platform_role_assignments (id, user_id, role_id, granted_by)
+SELECT '60000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000005', r.id, 'dev seed'
+FROM roles r WHERE r.code = 'platform_admin'
+ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO organization_members (id, organization_id, user_id) VALUES
   ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001'),

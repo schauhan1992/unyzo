@@ -217,6 +217,9 @@ importers:
       '@unyzo/database':
         specifier: workspace:*
         version: link:../../database
+      '@unyzo/feature-flags':
+        specifier: workspace:*
+        version: link:../../packages/feature-flags
       '@unyzo/tenancy':
         specifier: workspace:*
         version: link:../../packages/tenancy
@@ -314,6 +317,8 @@ importers:
 
   packages/authorization: {}
 
+  packages/feature-flags: {}
+
   packages/tenancy:
     dependencies:
       '@unyzo/database':
@@ -356,6 +361,9 @@ importers:
       '@unyzo/database':
         specifier: workspace:*
         version: link:../database
+      '@unyzo/feature-flags':
+        specifier: workspace:*
+        version: link:../packages/feature-flags
       '@unyzo/tenancy':
         specifier: workspace:*
         version: link:../packages/tenancy

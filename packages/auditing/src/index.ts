@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { auditEvents } from '@unyzo/database';
-import { withDenialAuditContext, type ContextDb, type TrustedTenantContext } from '@unyzo/tenancy';
+import { auditEvents, platformAuditEvents } from '@unyzo/database';
+import {
+  withDenialAuditContext,
+  withUserTransaction,
+  type ContextDb,
+  type TrustedTenantContext,
+} from '@unyzo/tenancy';
 import type pg from 'pg';
 
 export interface AuditDetails {
@@ -51,4 +56,34 @@ function toColumns(details: AuditDetails) {
     targetId: details.targetId ?? null,
     metadata: details.metadata ?? {},
   };
+}
+
+/** Records a platform action in the caller's transaction, so it commits or fails with the change. */
+export async function recordPlatformAllowed(
+  db: ContextDb,
+  actorUserId: string,
+  details: AuditDetails,
+): Promise<void> {
+  await db.insert(platformAuditEvents).values({
+    id: randomUUID(),
+    actorUserId,
+    outcome: 'ALLOWED',
+    ...toColumns(details),
+  });
+}
+
+/** Records a refused attempt on a platform route. A user can only record their own attempt. */
+export async function recordPlatformDenied(
+  pool: pg.Pool,
+  actorUserId: string,
+  details: AuditDetails,
+): Promise<void> {
+  await withUserTransaction(pool, actorUserId, async (db) => {
+    await db.insert(platformAuditEvents).values({
+      id: randomUUID(),
+      actorUserId,
+      outcome: 'DENIED',
+      ...toColumns(details),
+    });
+  });
 }

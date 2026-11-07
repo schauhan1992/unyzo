@@ -47,6 +47,12 @@ beforeAll(async () => {
   acmeAuditorMember = await fixtures.member(acme, acmeAuditor.id, 'business_auditor');
   northwindOwnerMember = await fixtures.member(northwind, northwindOwner.id, 'business_owner');
   await fixtures.member(msp, mspTech.id, 'partner_technician');
+  // Enrollment opens only for this test-only country, so that other tests still see it closed.
+  await fixtures.admin.query(
+    `INSERT INTO feature_flag_overrides (id, flag_key, target_type, target_value, enabled)
+     VALUES ($1, 'public_enrollment', 'COUNTRY', 'ZZ', true)`,
+    [fixtures.id()],
+  );
   app = await startApi();
 });
 
@@ -225,7 +231,7 @@ describe('AT-002: forged organization in the request body', () => {
   });
 
   it('rejects a forged ID when creating an organization', async () => {
-    const self = await startApi({ ORG_SELF_SERVICE_ENABLED: 'true' });
+    const self = await startApi();
     try {
       await request(self.getHttpServer())
         .post('/v1/organizations')
@@ -382,7 +388,7 @@ describe('organization creation', () => {
   const newOrganization = {
     name: 'Fresh Co',
     type: 'BUSINESS',
-    countryCode: 'IN',
+    countryCode: 'ZZ',
     currency: 'INR',
   };
 
@@ -390,13 +396,13 @@ describe('organization creation', () => {
     const response = await api()
       .post('/v1/organizations')
       .set(as(acmeOwner))
-      .send(newOrganization)
+      .send({ ...newOrganization, countryCode: 'IN' })
       .expect(403);
     expect(response.body.error.code).toBe('FEATURE_DISABLED');
   });
 
   it('creates an isolated organization with the creator as owner when enabled', async () => {
-    const self = await startApi({ ORG_SELF_SERVICE_ENABLED: 'true' });
+    const self = await startApi();
     try {
       const creator = await fixtures.user('Creator');
       const created = await request(self.getHttpServer())
@@ -426,7 +432,7 @@ describe('organization creation', () => {
   });
 
   it('gives partner organizations a partner admin, not a business owner', async () => {
-    const self = await startApi({ ORG_SELF_SERVICE_ENABLED: 'true' });
+    const self = await startApi();
     try {
       const creator = await fixtures.user('MSP creator');
       const created = await request(self.getHttpServer())
@@ -445,7 +451,7 @@ describe('organization creation', () => {
   });
 
   it('rolls everything back when one step fails', async () => {
-    const self = await startApi({ ORG_SELF_SERVICE_ENABLED: 'true' });
+    const self = await startApi();
     const nonexistentUser = fixtures.id();
     try {
       const { rows: before } = await fixtures.admin.query<{ count: string }>(

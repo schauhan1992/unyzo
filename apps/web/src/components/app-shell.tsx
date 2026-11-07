@@ -22,6 +22,9 @@ export function AppShell({
         <nav aria-label="Main">
           <Link href="/">Overview</Link>
           <Link href="/audit">Audit log</Link>
+          {me.platformPermissions.includes('platform.feature.manage') ? (
+            <Link href="/platform/feature-flags">Feature flags</Link>
+          ) : null}
         </nav>
         <div className="topbar-end">
           {me.memberships.length > 1 ? (

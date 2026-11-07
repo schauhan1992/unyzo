@@ -6,6 +6,7 @@
     { "path": "packages/tenancy" },
     { "path": "packages/auth" },
     { "path": "packages/auditing" },
+    { "path": "packages/feature-flags" },
     { "path": "apps/api" },
     { "path": "tests" }
   ]

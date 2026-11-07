@@ -14,7 +14,8 @@
     "bootstrap": "tsx --conditions=@unyzo/source --env-file-if-exists=../.env src/cli/bootstrap.ts",
     "migrate": "tsx --conditions=@unyzo/source --env-file-if-exists=../.env src/cli/migrate.ts",
     "seed": "tsx --conditions=@unyzo/source --env-file-if-exists=../.env src/cli/seed.ts",
-    "provision-user": "tsx --conditions=@unyzo/source --env-file-if-exists=../.env src/cli/provision-user.ts"
+    "provision-user": "tsx --conditions=@unyzo/source --env-file-if-exists=../.env src/cli/provision-user.ts",
+    "grant-platform-role": "tsx --conditions=@unyzo/source --env-file-if-exists=../.env src/cli/grant-platform-role.ts"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",
