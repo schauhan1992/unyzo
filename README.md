@@ -3,8 +3,9 @@
 Microsoft 365 license visibility, optimization and migration orchestration for businesses and managed
 service providers.
 
-**Status: Phase 0, first slice.** This covers organizations, members, tenant isolation, authorization
-and audit basics. There is no Microsoft integration yet. See [Known gaps](#known-gaps).
+**Status: Phase 0, in progress.** This covers organizations, members, tenant isolation, authorization,
+audit basics and Microsoft Entra sign-in. Nothing reads Microsoft 365 data yet. See
+[Known gaps](#known-gaps).
 
 ## Requirements
 
@@ -96,7 +97,7 @@ apps/api              NestJS API
 apps/web              Next.js web app
 packages/authorization  Permission registry and role policies
 packages/tenancy        Transaction-local tenant context
-packages/auth           OIDC and local development token validation
+packages/auth           Microsoft Entra sign-in and local development tokens
 packages/auditing       Audit event writers
 database              SQL migrations, seeds and typed schema
 tests                 Unit, integration and security tests
@@ -109,8 +110,10 @@ Start with [ADR-002](docs/adr/ADR-002-tenancy-and-rls.md) to understand how tena
 
 The following are not built yet:
 
-- **Sign-in:** real OIDC sign-in in the web app, MFA and session management (UNY-003). The API can
-  validate OIDC tokens, but this has only been tested with locally generated keys.
+- **Sign-in:** Microsoft Entra sign-in is built but **has not been tested against real Microsoft**, so
+  UNY-003 stays open until the checks in the
+  [setup runbook](docs/runbooks/entra-sign-in-setup.md) pass. Idle timeouts and a session list are also
+  missing.
 - **Infrastructure:** Azure Key Vault (UNY-007), Terraform, and telemetry.
 - **Reliability:** the outbox (UNY-008), idempotency keys on organization creation, and rate limiting.
 - **Product controls:** feature flags (UNY-009), invitations and registration.

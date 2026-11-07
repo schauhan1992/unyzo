@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 
 const database = { DATABASE_URL: 'postgres://app:secret-value@127.0.0.1/unyzo' };
 const dev = { AUTH_PROVIDER: 'dev', DEV_AUTH_SECRET: 'x'.repeat(40) };
-const oidc = {
-  AUTH_PROVIDER: 'oidc',
-  OIDC_ISSUER: 'https://login.example.test/v2.0',
-  OIDC_AUDIENCE: 'api://unyzo',
-  OIDC_JWKS_URI: 'https://login.example.test/keys',
+const entra = {
+  AUTH_PROVIDER: 'entra',
+  ENTRA_CLIENT_ID: '11111111-1111-4111-8111-111111111111',
+  ENTRA_CLIENT_SECRET: 'placeholder-not-a-real-secret',
+  WEB_BASE_URL: 'https://app.example.test/',
 };
 
 describe('API configuration', () => {
@@ -17,16 +17,38 @@ describe('API configuration', () => {
     );
   });
 
-  it('accepts OIDC in production', () => {
-    const config = loadConfig({ ...database, ...oidc, NODE_ENV: 'production' });
-    expect(config.AUTH_PROVIDER).toBe('oidc');
+  it('accepts Entra in production and normalizes the web address', () => {
+    const config = loadConfig({ ...database, ...entra, NODE_ENV: 'production' });
+    expect(config.AUTH_PROVIDER === 'entra' && config.WEB_BASE_URL).toBe(
+      'https://app.example.test',
+    );
   });
 
-  it('refuses OIDC with missing values or a non-https JWKS location', () => {
-    expect(() => loadConfig({ ...database, AUTH_PROVIDER: 'oidc' })).toThrow(/OIDC_ISSUER/);
+  it('refuses a web address without https in production', () => {
     expect(() =>
-      loadConfig({ ...database, ...oidc, OIDC_JWKS_URI: 'http://login.example.test/keys' }),
-    ).toThrow(/OIDC_JWKS_URI/);
+      loadConfig({
+        ...database,
+        ...entra,
+        NODE_ENV: 'production',
+        WEB_BASE_URL: 'http://app.example.test',
+      }),
+    ).toThrow(/must use https/);
+  });
+
+  it('allows a local web address outside production', () => {
+    const config = loadConfig({ ...database, ...entra, WEB_BASE_URL: 'http://localhost:3100' });
+    expect(config.AUTH_PROVIDER).toBe('entra');
+  });
+
+  it('refuses Entra with missing or invalid values', () => {
+    expect(() => loadConfig({ ...database, AUTH_PROVIDER: 'entra' })).toThrow(/ENTRA_CLIENT_ID/);
+    expect(() => loadConfig({ ...database, ...entra, ENTRA_CLIENT_ID: 'not-a-guid' })).toThrow(
+      /ENTRA_CLIENT_ID/,
+    );
+  });
+
+  it('no longer accepts the removed generic OIDC mode', () => {
+    expect(() => loadConfig({ ...database, AUTH_PROVIDER: 'oidc' })).toThrow(/AUTH_PROVIDER/);
   });
 
   it('requires an auth provider to be chosen explicitly', () => {

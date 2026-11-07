@@ -112,3 +112,14 @@ export const auditEvents = pgTable('audit_events', {
     .default(sql`'{}'::jsonb`),
   occurredAt: timestamptz('occurred_at').notNull().defaultNow(),
 });
+
+export const sessions = pgTable('sessions', {
+  id: uuid('id').primaryKey(),
+  tokenHash: text('token_hash').notNull(),
+  userId: uuid('user_id').notNull(),
+  issuer: text('issuer').notNull(),
+  subject: text('subject').notNull(),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  expiresAt: timestamptz('expires_at').notNull(),
+  revokedAt: timestamptz('revoked_at'),
+});

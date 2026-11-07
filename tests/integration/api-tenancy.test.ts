@@ -564,27 +564,6 @@ describe('startup safety', () => {
     );
   });
 
-  it('does not expose dev sign-in routes when using OIDC', async () => {
-    const oidc = await createApp(
-      testConfig({
-        AUTH_PROVIDER: 'oidc',
-        OIDC_ISSUER: 'https://login.example.test/v2.0',
-        OIDC_AUDIENCE: 'api://unyzo',
-        OIDC_JWKS_URI: 'https://login.example.test/keys',
-      }),
-    );
-    await oidc.init();
-    try {
-      await request(oidc.getHttpServer()).get('/v1/dev-auth/users').expect(404);
-      await request(oidc.getHttpServer())
-        .post('/v1/dev-auth/token')
-        .send({ subject: 'acme-owner' })
-        .expect(404);
-    } finally {
-      await oidc.close();
-    }
-  });
-
   it('only issues dev tokens for seeded synthetic users', async () => {
     await api().post('/v1/dev-auth/token').send({ subject: acmeOwner.subject }).expect(400);
   });

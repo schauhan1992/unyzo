@@ -106,6 +106,15 @@ export function withIdentityLookupTransaction<T>(
   );
 }
 
+/** Runs work that can see only the one session matching this token hash. */
+export function withSessionTransaction<T>(
+  pool: pg.Pool,
+  tokenHash: string,
+  work: (db: ContextDb, client: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  return runInContext(pool, { 'app.session_token_hash': tokenHash }, work);
+}
+
 /**
  * Sets context to an organization the caller may not belong to, so that a denied attempt can be
  * recorded for that organization's auditors. Use only for the single audit insert (ADR-002).

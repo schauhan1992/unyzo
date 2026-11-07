@@ -10,6 +10,10 @@ import type { UnyzoRequest } from './request.js';
 
 export type ApiErrorCode =
   | 'UNAUTHENTICATED'
+  | 'AUTH_FLOW_INVALID'
+  | 'AUTH_UPSTREAM_FAILED'
+  | 'MFA_REQUIRED'
+  | 'IDENTITY_NOT_PROVISIONED'
   | 'ORGANIZATION_REQUIRED'
   | 'ORGANIZATION_ACCESS_DENIED'
   | 'PERMISSION_DENIED'

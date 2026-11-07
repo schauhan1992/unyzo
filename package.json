@@ -21,6 +21,7 @@
     "db:bootstrap": "pnpm --filter @unyzo/database bootstrap",
     "db:migrate": "pnpm --filter @unyzo/database migrate",
     "db:seed": "pnpm --filter @unyzo/database seed",
+    "db:provision-user": "pnpm --filter @unyzo/database provision-user",
     "dev:api": "pnpm --filter @unyzo/api dev",
     "dev:web": "pnpm --filter @unyzo/web dev"
   },

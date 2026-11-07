@@ -1,47 +1,15 @@
-import { createRemoteJWKSet, jwtVerify, SignJWT, type JWTVerifyGetKey } from 'jose';
+import { jwtVerify, SignJWT } from 'jose';
+
+export * from './entra.js';
 
 export interface VerifiedIdentity {
   issuer: string;
   subject: string;
 }
 
-/** Turns a bearer token into a verified identity, or null. Implementations must never throw on a bad token. */
+/** Turns a bearer token into a verified identity, or null. Never throws on a bad token. */
 export interface AuthProvider {
   authenticate(token: string): Promise<VerifiedIdentity | null>;
-}
-
-const ASYMMETRIC_ALGORITHMS = ['RS256', 'PS256', 'ES256'];
-
-export interface OidcOptions {
-  issuer: string;
-  audience: string;
-  /** Resolves signing keys. Use oidcRemoteKeys in production. */
-  keys: JWTVerifyGetKey;
-}
-
-export function oidcRemoteKeys(jwksUri: string): JWTVerifyGetKey {
-  const url = new URL(jwksUri);
-  if (url.protocol !== 'https:') throw new Error('OIDC JWKS URI must use https');
-  return createRemoteJWKSet(url);
-}
-
-export class OidcJwtAuthProvider implements AuthProvider {
-  constructor(private readonly options: OidcOptions) {}
-
-  async authenticate(token: string): Promise<VerifiedIdentity | null> {
-    try {
-      const { payload } = await jwtVerify(token, this.options.keys, {
-        issuer: this.options.issuer,
-        audience: this.options.audience,
-        algorithms: ASYMMETRIC_ALGORITHMS,
-        requiredClaims: ['exp', 'sub'],
-      });
-      if (!payload.sub) return null;
-      return { issuer: this.options.issuer, subject: payload.sub };
-    } catch {
-      return null;
-    }
-  }
 }
 
 export const DEV_ISSUER = 'urn:unyzo:dev';

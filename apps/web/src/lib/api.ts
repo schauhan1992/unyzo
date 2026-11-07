@@ -3,8 +3,17 @@ import { cookies } from 'next/headers';
 
 export const SESSION_COOKIE = 'unyzo_session';
 export const ORGANIZATION_COOKIE = 'unyzo_organization';
+export const AUTH_FLOW_COOKIE = 'unyzo_auth_flow';
+export const SIGN_IN_REFERENCE_COOKIE = 'unyzo_sign_in_reference';
 
-function apiBaseUrl(): string {
+export const baseCookie = {
+  httpOnly: true,
+  sameSite: 'lax',
+  secure: process.env['NODE_ENV'] === 'production',
+  path: '/',
+} as const;
+
+export function apiBaseUrl(): string {
   const configured = process.env['API_BASE_URL'];
   if (configured) return configured;
   if (process.env['NODE_ENV'] === 'production') {

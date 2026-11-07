@@ -49,6 +49,11 @@ export const AuthenticatedOnly = () =>
 export const RequirePermission = (permission: Permission) =>
   SetMetadata(POLICY_KEY, { kind: 'permission', permission } satisfies AccessPolicy);
 
+export function bearerToken(request: UnyzoRequest): string | null {
+  const [scheme, token, ...rest] = (request.header('authorization') ?? '').split(' ');
+  return scheme?.toLowerCase() === 'bearer' && token && rest.length === 0 ? token : null;
+}
+
 /** The single global gate. A route with no declared policy is denied (ADR-003). */
 @Injectable()
 export class AccessGuard implements CanActivate {
@@ -81,8 +86,8 @@ export class AccessGuard implements CanActivate {
 
   private async authenticate(request: UnyzoRequest): Promise<Actor> {
     const unauthenticated = new ApiError(401, 'UNAUTHENTICATED', 'Sign-in is required');
-    const [scheme, token, ...rest] = (request.header('authorization') ?? '').split(' ');
-    if (scheme?.toLowerCase() !== 'bearer' || !token || rest.length > 0) throw unauthenticated;
+    const token = bearerToken(request);
+    if (!token) throw unauthenticated;
 
     const identity = await this.authProvider.authenticate(token);
     if (!identity) throw unauthenticated;

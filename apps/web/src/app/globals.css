@@ -208,3 +208,27 @@ tbody tr:last-child td {
   padding: 10px 12px;
   text-align: left;
 }
+
+.primary-action {
+  width: 100%;
+  margin-bottom: 8px;
+  color: #ffffff;
+  background: #1f5fbf;
+  border-color: #1f5fbf;
+  font-weight: 600;
+}
+
+.sign-in dl {
+  margin: 8px 0 0;
+  font-size: 14px;
+}
+
+.sign-in dt {
+  color: var(--muted);
+}
+
+.sign-in dd {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, Consolas, monospace;
+}

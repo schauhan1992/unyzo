@@ -49,14 +49,11 @@ These are defaults derived from PRD Section 2. The owner should confirm them bef
 
 `AuthProvider` has one method: turn a bearer token into a verified `(issuer, subject)`.
 
-- `OidcJwtAuthProvider` is real validation: JWKS signature, an asymmetric algorithm allowlist, issuer,
-  audience and expiry. Its tests use locally generated keys. It has not been exercised against a real
-  identity provider, which remains open under UNY-003.
+- `SessionsService` validates opaque Unyzo sessions created after Microsoft Entra sign-in. It replaced
+  a generic OIDC bearer provider. See [ADR-004](ADR-004-entra-sign-in-and-sessions.md), which also
+  covers MFA and unknown identities.
 - `DevAuthProvider` signs short-lived local tokens for seeded synthetic users. It refuses to construct
   when `NODE_ENV=production`, and configuration validation also rejects it.
-
-MFA is delegated to the identity provider and is not enforced by this slice. Unknown identities are
-rejected with 401, because invite and registration flows are not built yet.
 
 ## Consequences
 

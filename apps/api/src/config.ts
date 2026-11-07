@@ -13,10 +13,10 @@ const base = z.object({
 const auth = z.discriminatedUnion('AUTH_PROVIDER', [
   z.object({ AUTH_PROVIDER: z.literal('dev'), DEV_AUTH_SECRET: z.string().min(32) }),
   z.object({
-    AUTH_PROVIDER: z.literal('oidc'),
-    OIDC_ISSUER: z.url(),
-    OIDC_AUDIENCE: z.string().min(1),
-    OIDC_JWKS_URI: z.url({ protocol: /^https$/ }),
+    AUTH_PROVIDER: z.literal('entra'),
+    ENTRA_CLIENT_ID: z.uuid(),
+    ENTRA_CLIENT_SECRET: z.string().min(1),
+    WEB_BASE_URL: z.url({ protocol: /^https?$/ }).transform((url) => url.replace(/\/+$/, '')),
   }),
 ]);
 
@@ -30,8 +30,14 @@ export function loadConfig(env: Record<string, string | undefined>): ApiConfig {
     const problems = result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
     throw new Error(`Invalid API configuration:\n${problems.join('\n')}`);
   }
-  if (result.data.AUTH_PROVIDER === 'dev' && result.data.NODE_ENV === 'production') {
-    throw new Error('Invalid API configuration: AUTH_PROVIDER=dev is not allowed in production');
+  const config = result.data;
+  if (config.NODE_ENV === 'production') {
+    if (config.AUTH_PROVIDER === 'dev') {
+      throw new Error('Invalid API configuration: AUTH_PROVIDER=dev is not allowed in production');
+    }
+    if (!config.WEB_BASE_URL.startsWith('https://')) {
+      throw new Error('Invalid API configuration: WEB_BASE_URL must use https in production');
+    }
   }
-  return result.data;
+  return config;
 }
