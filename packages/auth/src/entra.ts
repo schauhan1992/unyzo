@@ -176,6 +176,11 @@ export interface EntraIdentity {
   objectId: string;
   tenantId: string;
   mfaCompleted: boolean;
+  /**
+   * The token's `amr` values (such as `pwd`, `mfa`), or null when the claim is absent, which means
+   * the app registration lacks the `amr` optional claim. For diagnosing MFA refusals.
+   */
+  authMethods: string[] | null;
   /** For display and prefill only. Never use these to identify or authorize a user. */
   displayName: string | null;
   username: string | null;
@@ -223,11 +228,16 @@ export async function validateIdToken(
   }
   if (nonce !== options.nonce) throw new IdTokenRejectedError('nonce_mismatch');
 
+  // Only short method names such as `pwd` or `x509` are kept, so the values are safe to log.
+  const authMethods = Array.isArray(amr)
+    ? amr.filter((m): m is string => typeof m === 'string' && /^[a-z0-9]{1,16}$/.test(m))
+    : null;
   return {
     issuer: expectedIssuer,
     objectId: oid,
     tenantId: tid,
-    mfaCompleted: Array.isArray(amr) && amr.includes('mfa'),
+    mfaCompleted: authMethods?.includes('mfa') ?? false,
+    authMethods,
     displayName: typeof name === 'string' ? name : null,
     username: typeof username === 'string' ? username : null,
   };

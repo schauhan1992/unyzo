@@ -97,7 +97,8 @@ export class EntraAuthController {
     }
 
     if (!identity.mfaCompleted) {
-      this.logger.warn(`Sign-in without MFA correlationId=${correlationId}`);
+      const amr = identity.authMethods ? identity.authMethods.join(',') || 'empty' : 'missing';
+      this.logger.warn(`Sign-in without MFA amr=${amr} correlationId=${correlationId}`);
       throw new ApiError(403, 'MFA_REQUIRED', 'Multi-factor authentication is required');
     }
 
