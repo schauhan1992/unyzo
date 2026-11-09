@@ -67,6 +67,28 @@ export function parseRetryAfter(value: string | null, now: number): number | nul
   return Number.isNaN(date) ? null : Math.max(0, date - now);
 }
 
+/**
+ * Turns an `@odata.nextLink` into a path for {@link GraphClient.get}. The link comes from the response
+ * body, so it is only followed when it stays on Graph and on the expected resource. Anything else
+ * would send Unyzo's access token to an address Microsoft didn't choose.
+ */
+export function pathFromNextLink(link: string, resource: string): string {
+  const prefix = `${GRAPH_BASE}${resource}?`;
+  if (!link.startsWith(prefix) || link.length > 4096) {
+    throw new MicrosoftError('invalid_response');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(link);
+  } catch {
+    throw new MicrosoftError('invalid_response');
+  }
+  if (parsed.origin !== new URL(GRAPH_BASE).origin || parsed.username || parsed.password) {
+    throw new MicrosoftError('invalid_response');
+  }
+  return link.slice(GRAPH_BASE.length);
+}
+
 export interface GraphClientOptions {
   maxAttempts?: number;
   maxWaitMs?: number;

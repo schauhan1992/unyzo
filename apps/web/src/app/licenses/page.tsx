@@ -111,6 +111,9 @@ export default async function LicensesPage() {
                         Available
                       </th>
                       <th scope="col">Status</th>
+                      <th scope="col">
+                        <span className="visually-hidden">Users</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -141,6 +144,12 @@ export default async function LicensesPage() {
                           )}
                         </td>
                         <td>{license.capabilityStatus}</td>
+                        <td>
+                          <Link href={`/users?sku=${license.skuId}`}>
+                            Who has it
+                            <span className="visually-hidden"> ({license.skuPartNumber})</span>
+                          </Link>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

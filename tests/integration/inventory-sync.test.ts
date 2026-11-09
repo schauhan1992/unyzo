@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createApp, loadConfig } from '@unyzo/api';
-import { InventorySyncEngine, queueSync } from '@unyzo/inventory';
+import { InventorySyncEngine, queueSync, USERS_FIRST_PAGE } from '@unyzo/inventory';
 import { GraphClient } from '@unyzo/microsoft-graph';
 import { withSystemTenantTransaction } from '@unyzo/tenancy';
 import pg from 'pg';
@@ -14,6 +14,7 @@ import {
   INVENTORY_CLIENT_ID,
   INVENTORY_CLIENT_SECRET,
   sku,
+  user,
 } from '../support/fake-microsoft.js';
 import { appPool, Fixtures, uuidSequence } from '../support/fixtures.js';
 
@@ -168,6 +169,9 @@ beforeAll(async () => {
 beforeEach(() => {
   microsoft.queued.length = 0;
   microsoft.tokenEndpointDown = false;
+  microsoft.intercept = null;
+  microsoft.rewriteNextLink = null;
+  microsoft.usersPageSize = 999;
 });
 
 afterAll(async () => {
@@ -592,6 +596,489 @@ describe('database protection', () => {
            suspended_units, locked_out_units, consumed_units)
          VALUES ($1, $2, $3, $4, $5, 'X', 'User', 'Enabled', 1, 0, 0, 0, 0)`,
         [randomUUID(), a.organizationId, a.connectionId, bRun?.id, E3],
+      ),
+    ).rejects.toMatchObject({ code: '23503' });
+  });
+});
+
+// Slice 3 (ADR-011): users and their license assignments.
+
+const GROUP = '0f0f0f0f-1111-4222-8333-444444444444';
+const oid = (n: number) => `eeeeeeee-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+
+const users = (setup: Setup, query = '') =>
+  api().get(`/v1/connections/${setup.connectionId}/users${query}`).set(headers(setup));
+
+async function runRow(runId: string) {
+  const { rows } = await fixtures.admin.query<{
+    status: string;
+    stage: string;
+    pages_fetched: number;
+    user_count: number | null;
+    assignment_count: number | null;
+    error_code: string | null;
+  }>(
+    `SELECT status, stage, pages_fetched, user_count, assignment_count, error_code
+     FROM sync_runs WHERE id = $1`,
+    [runId],
+  );
+  return rows[0];
+}
+
+async function storedCounts(runId: string) {
+  const { rows } = await fixtures.admin.query<{ users: number; assignments: number }>(
+    `SELECT (SELECT count(*)::int FROM provider_users WHERE sync_run_id = $1) AS users,
+            (SELECT count(*)::int FROM license_assignments WHERE sync_run_id = $1) AS assignments`,
+    [runId],
+  );
+  return rows[0];
+}
+
+/** Users named "User 00001" and so on, each holding E3 directly. */
+const generated = (count: number) =>
+  Array.from({ length: count }, (_, i) =>
+    user(oid(i + 1), `User ${String(i + 1).padStart(5, '0')}`, [{ skuId: E3 }]),
+  );
+
+const usersRequests = () => microsoft.graphRequests.filter((path) => path.startsWith('/users'));
+
+/** Holds a request until released, and says when one has arrived. */
+function gate() {
+  let arrive: () => void = () => undefined;
+  let release: () => void = () => undefined;
+  const reached = new Promise<void>((resolve) => {
+    arrive = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    reached,
+    release: () => release(),
+    hold: () => {
+      arrive();
+      return released;
+    },
+  };
+}
+
+describe('users and assignments', () => {
+  it('AT-009: stores each license as direct or inherited from a group, with its state', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setSkus(setup.tenantId, [
+      sku(E3, 'SPE_E3', { enabled: 10, consumed: 3 }),
+      sku(VISIO, 'VISIOCLIENT', { enabled: 2, consumed: 1 }),
+    ]);
+    const onlyAssignedLicenses = {
+      ...user(oid(4), 'Dee Park'),
+      assignedLicenses: [{ skuId: E3.toUpperCase(), disabledPlans: [oid(99)] }],
+      licenseAssignmentStates: null,
+    };
+    microsoft.setUsers(setup.tenantId, [
+      user(oid(2), 'Bob Lee', [{ skuId: E3 }, { skuId: E3, group: GROUP }]),
+      onlyAssignedLicenses,
+      user(oid(3), 'Cy Moss', [], false),
+      user(oid(1), 'Ann Diaz', [
+        { skuId: E3 },
+        { skuId: VISIO, group: GROUP, state: 'ActiveWithError', error: 'CountViolation' },
+      ]),
+    ]);
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+
+    const status = await api()
+      .get(`/v1/connections/${setup.connectionId}/status`)
+      .set(headers(setup))
+      .expect(200);
+    expect(status.body.lastFinishedRun).toMatchObject({
+      status: 'COMPLETE',
+      skuCount: 2,
+      userCount: 4,
+      assignmentCount: 5,
+    });
+
+    const listed = await users(setup).expect(200);
+    expect(listed.body.nextCursor).toBeNull();
+    expect(listed.body.data).toEqual([
+      {
+        objectId: oid(1),
+        userPrincipalName: 'ann.diaz@contoso.example',
+        displayName: 'Ann Diaz',
+        accountEnabled: true,
+        licenses: [
+          {
+            skuId: E3,
+            skuPartNumber: 'SPE_E3',
+            source: 'DIRECT',
+            groupId: null,
+            state: 'Active',
+            errorCode: null,
+            disabledPlanCount: 0,
+          },
+          {
+            skuId: VISIO,
+            skuPartNumber: 'VISIOCLIENT',
+            source: 'GROUP',
+            groupId: GROUP,
+            state: 'ActiveWithError',
+            errorCode: 'CountViolation',
+            disabledPlanCount: 0,
+          },
+        ],
+      },
+      {
+        objectId: oid(2),
+        userPrincipalName: 'bob.lee@contoso.example',
+        displayName: 'Bob Lee',
+        accountEnabled: true,
+        // The same license held directly and from a group is two assignments.
+        licenses: [
+          expect.objectContaining({ skuId: E3, source: 'DIRECT', groupId: null }),
+          expect.objectContaining({ skuId: E3, source: 'GROUP', groupId: GROUP }),
+        ],
+      },
+      {
+        objectId: oid(3),
+        userPrincipalName: 'cy.moss@contoso.example',
+        displayName: 'Cy Moss',
+        accountEnabled: false,
+        licenses: [],
+      },
+      {
+        objectId: oid(4),
+        userPrincipalName: 'dee.park@contoso.example',
+        displayName: 'Dee Park',
+        accountEnabled: true,
+        // Listed only in assignedLicenses: recorded as direct, with no state.
+        licenses: [
+          {
+            skuId: E3,
+            skuPartNumber: 'SPE_E3',
+            source: 'DIRECT',
+            groupId: null,
+            state: null,
+            errorCode: null,
+            disabledPlanCount: 1,
+          },
+        ],
+      },
+    ]);
+
+    const visio = await users(setup, `?skuId=${VISIO}`).expect(200);
+    expect(visio.body.data.map((u: { displayName: string }) => u.displayName)).toEqual([
+      'Ann Diaz',
+    ]);
+  });
+
+  it('pages through a 50,000-user tenant, following every nextLink to the end', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setSkus(setup.tenantId, [sku(E3, 'SPE_E3', { enabled: 50_000, consumed: 50_000 })]);
+    microsoft.setUsers(setup.tenantId, generated(50_000));
+    microsoft.graphRequests = [];
+
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    const [run] = await runs(setup.connectionId);
+    if (!run) throw new Error('expected a run');
+    expect(await runRow(run.id)).toMatchObject({
+      status: 'COMPLETE',
+      pages_fetched: 51,
+      user_count: 50_000,
+      assignment_count: 50_000,
+    });
+    const requests = usersRequests();
+    expect(requests).toHaveLength(51);
+    expect(requests[0]).toBe(USERS_FIRST_PAGE);
+    expect(requests.slice(1).every((path) => path.includes('skiptoken'))).toBe(true);
+
+    const first = await users(setup, '?limit=200').expect(200);
+    const second = await users(setup, `?limit=200&cursor=${first.body.nextCursor}`).expect(200);
+    const names = [...first.body.data, ...second.body.data].map(
+      (u: { displayName: string }) => u.displayName,
+    );
+    expect(names).toEqual(
+      Array.from({ length: 400 }, (_, i) => `User ${String(i + 1).padStart(5, '0')}`),
+    );
+  }, 120_000);
+
+  it('AT-007: resumes from the last saved page after a crash, without duplicates', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setSkus(setup.tenantId, [sku(E3, 'SPE_E3', { enabled: 35 })]);
+    microsoft.setUsers(setup.tenantId, generated(35));
+    microsoft.usersPageSize = 10;
+
+    // The first worker stalls fetching the third page, as if it had crashed.
+    let release: () => void = () => undefined;
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached: () => void = () => undefined;
+    const atThirdPage = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const thirdPage = `skiptoken=${Buffer.from('20').toString('base64url')}`;
+    let stalls = 1;
+    microsoft.intercept = async (path) => {
+      if (path.includes(thirdPage) && stalls > 0) {
+        stalls -= 1;
+        reached();
+        await stalled;
+      }
+      return undefined;
+    };
+    const crashed = engine();
+    const [stale] = await crashed.claim();
+    if (!stale) throw new Error('expected a run');
+    const crashedOutcome = crashed.process(stale);
+    await atThirdPage;
+    expect(await runRow(stale.id)).toMatchObject({ stage: 'USERS', pages_fetched: 2 });
+
+    // Its lease runs out, and another worker carries on from the third page.
+    await makeDue(setup.connectionId);
+    microsoft.graphRequests = [];
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    expect(microsoft.graphRequests.some((path) => path.startsWith('/subscribedSkus'))).toBe(false);
+    expect(microsoft.graphRequests[0]).toContain(thirdPage);
+    expect(usersRequests()).toHaveLength(2);
+
+    // The first worker wakes up, and its page is refused.
+    release();
+    expect(await crashedOutcome).toBe('stale');
+    expect(await storedCounts(stale.id)).toEqual({ users: 35, assignments: 35 });
+    expect(await runRow(stale.id)).toMatchObject({
+      status: 'COMPLETE',
+      pages_fetched: 4,
+      user_count: 35,
+    });
+  });
+
+  it('refuses a stale worker’s page while another worker still holds the run', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, generated(35));
+    microsoft.usersPageSize = 10;
+
+    // Each worker stalls on the third page until its gate is released.
+    const thirdPage = `skiptoken=${Buffer.from('20').toString('base64url')}`;
+    const firstGate = gate();
+    const secondGate = gate();
+    const pending = [firstGate, secondGate];
+    microsoft.intercept = async (path) => {
+      const next = path.includes(thirdPage) ? pending.shift() : undefined;
+      if (next) await next.hold();
+      return undefined;
+    };
+
+    const first = engine();
+    const [staleRun] = await first.claim();
+    if (!staleRun) throw new Error('expected a run');
+    const firstOutcome = first.process(staleRun);
+    await firstGate.reached;
+
+    await makeDue(setup.connectionId);
+    const second = engine();
+    const [liveRun] = await second.claim();
+    if (!liveRun) throw new Error('expected the run to be reclaimed');
+    const secondOutcome = second.process(liveRun);
+    await secondGate.reached;
+
+    // Both workers now hold page three. The one whose lease ran out must be refused.
+    firstGate.release();
+    expect(await firstOutcome).toBe('stale');
+    expect(await runRow(staleRun.id)).toMatchObject({ status: 'RUNNING', pages_fetched: 2 });
+
+    secondGate.release();
+    expect(await secondOutcome).toBe('complete');
+    expect(await runRow(liveRun.id)).toMatchObject({
+      status: 'COMPLETE',
+      pages_fetched: 4,
+      user_count: 35,
+    });
+  });
+
+  it('retries a throttled page later from that page, showing the last complete data meanwhile', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setSkus(setup.tenantId, [sku(E3, 'SPE_E3', { enabled: 9 })]);
+    microsoft.setUsers(setup.tenantId, generated(5));
+    microsoft.usersPageSize = 2;
+    await engine().runOnce();
+    expect((await users(setup)).body.data).toHaveLength(5);
+
+    microsoft.setUsers(setup.tenantId, generated(7));
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/sync-runs`)
+      .set(headers(setup))
+      .expect(200);
+    const secondPage = `skiptoken=${Buffer.from('2').toString('base64url')}`;
+    microsoft.intercept = (path) =>
+      path.includes(secondPage)
+        ? new Response('', { status: 429, headers: { 'retry-after': '1' } })
+        : undefined;
+    const sync = engine({ maxAttempts: 3 });
+    expect((await sync.runOnce()).outcomes).toEqual(['retry']);
+    // Still the first sync's five users, not a mix.
+    expect((await users(setup)).body.data).toHaveLength(5);
+
+    microsoft.intercept = null;
+    microsoft.graphRequests = [];
+    await makeDue(setup.connectionId);
+    expect((await sync.runOnce()).outcomes).toEqual(['complete']);
+    expect(microsoft.graphRequests.some((path) => path.startsWith('/subscribedSkus'))).toBe(false);
+    expect(microsoft.graphRequests[0]).toContain(secondPage);
+    expect((await users(setup)).body.data).toHaveLength(7);
+  });
+
+  it('refuses a nextLink that leaves Microsoft Graph, so the token is never sent there', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, generated(3));
+    microsoft.usersPageSize = 2;
+    microsoft.rewriteNextLink = (link) =>
+      link.replace('https://graph.microsoft.com/', 'https://graph.microsoft.com.evil.example/');
+    microsoft.graphRequests = [];
+
+    expect((await engine().runOnce()).outcomes).toEqual(['failed']);
+    expect(usersRequests()).toHaveLength(1);
+    const [run] = await runs(setup.connectionId);
+    expect(run).toMatchObject({ status: 'FAILED', error_code: 'INVALID_RESPONSE' });
+    expect(await connectionRow(setup.connectionId)).toMatchObject({
+      status: 'ACTIVE',
+      current_sync_run_id: null,
+    });
+    expect((await users(setup)).body.data).toEqual([]);
+  });
+
+  it('fails a run on a malformed user, and never counts its partial rows', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, [
+      ...generated(2),
+      { ...user(oid(9), 'Bad Id'), id: 'not-a-guid' },
+    ]);
+    microsoft.usersPageSize = 2;
+    expect((await engine().runOnce()).outcomes).toEqual(['failed']);
+    const [run] = await runs(setup.connectionId);
+    if (!run) throw new Error('expected a run');
+    expect(await runRow(run.id)).toMatchObject({
+      status: 'FAILED',
+      error_code: 'INVALID_RESPONSE',
+      user_count: null,
+      assignment_count: null,
+    });
+    expect((await connectionRow(setup.connectionId))?.current_sync_run_id).toBeNull();
+  });
+
+  it('stops at the next page when the connection is disconnected mid-sync', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, generated(5));
+    microsoft.usersPageSize = 2;
+    microsoft.intercept = async (path) => {
+      if (path.includes('skiptoken')) {
+        await fixtures.admin.query(
+          `UPDATE provider_connections SET status = 'DISCONNECTED' WHERE id = $1`,
+          [setup.connectionId],
+        );
+      }
+      return undefined;
+    };
+    microsoft.graphRequests = [];
+    expect((await engine().runOnce()).outcomes).toEqual(['cancelled']);
+    expect(usersRequests()).toHaveLength(2);
+    expect(await connectionRow(setup.connectionId)).toMatchObject({
+      status: 'DISCONNECTED',
+      current_sync_run_id: null,
+    });
+  });
+
+  it('stores a user once when Graph lists them on two pages', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    const [first, second, third] = generated(3);
+    // The directory changed while paging, so the second page repeats a user from the first.
+    microsoft.setUsers(setup.tenantId, [first, second, second, third]);
+    microsoft.usersPageSize = 2;
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    const [run] = await runs(setup.connectionId);
+    if (!run) throw new Error('expected a run');
+    expect(await storedCounts(run.id)).toEqual({ users: 3, assignments: 3 });
+    expect(await runRow(run.id)).toMatchObject({ user_count: 3, assignment_count: 3 });
+  });
+
+  it('stops a run whose pages never end', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, generated(10));
+    microsoft.usersPageSize = 1;
+    microsoft.graphRequests = [];
+    expect((await engine({ maxPages: 3 }).runOnce()).outcomes).toEqual(['failed']);
+    expect(usersRequests()).toHaveLength(3);
+    expect((await runs(setup.connectionId)).at(-1)?.error_code).toBe('INVALID_RESPONSE');
+  });
+});
+
+describe('the users list', () => {
+  it('pages with a cursor, refuses a forged one, and stays within the organization', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, generated(5));
+    await engine().runOnce();
+
+    const seen: string[] = [];
+    let cursor: string | null = '';
+    while (cursor !== null) {
+      const page = await users(setup, `?limit=2${cursor ? `&cursor=${cursor}` : ''}`).expect(200);
+      const body = page.body as { data: { objectId: string }[]; nextCursor: string | null };
+      seen.push(...body.data.map((u) => u.objectId));
+      cursor = body.nextCursor;
+    }
+    expect(seen).toEqual([1, 2, 3, 4, 5].map(oid));
+
+    await users(setup, '?cursor=not-a-cursor').expect(400);
+    await users(setup, '?skuId=nope').expect(400);
+    // The cursor carries only an object ID, never a name.
+    expect((await users(setup, '?limit=2').expect(200)).body.nextCursor).toBe(oid(2));
+    // A user who isn't in the current snapshot, as after a newer sync replaced the list.
+    const refreshed = await users(setup, `?cursor=${oid(99)}`).expect(400);
+    expect(refreshed.body.error.message).toContain('Start again from the first page');
+    const other = await connected();
+    await api().get(`/v1/connections/${setup.connectionId}/users`).set(headers(other)).expect(404);
+  });
+
+  it('is empty before the first complete sync', async () => {
+    const setup = await connected();
+    const listed = await users(setup).expect(200);
+    expect(listed.body).toMatchObject({ syncedAt: null, data: [], nextCursor: null });
+  });
+});
+
+describe('users database protection', () => {
+  it('keeps users and assignments away from the worker role and requests with no tenant', async () => {
+    for (const table of ['provider_users', 'license_assignments']) {
+      const { rows } = await fixtures.admin.query<{ allowed: boolean }>(
+        `SELECT has_table_privilege('unyzo_worker', $1, 'SELECT') AS allowed`,
+        [table],
+      );
+      expect(rows[0]?.allowed).toBe(false);
+      expect((await app_pool.query(`SELECT 1 FROM ${table}`)).rows).toEqual([]);
+    }
+  });
+
+  it('refuses an assignment that points at another organization’s user', async () => {
+    const a = await connected();
+    await isolateRuns(a);
+    microsoft.setUsers(a.tenantId, generated(1));
+    await engine().runOnce();
+    const [aRun] = await runs(a.connectionId);
+    const b = await connected();
+    await expect(
+      fixtures.admin.query(
+        `INSERT INTO license_assignments (id, organization_id, connection_id, sync_run_id,
+           user_object_id, sku_id)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [randomUUID(), b.organizationId, b.connectionId, aRun?.id, oid(1), VISIO],
       ),
     ).rejects.toMatchObject({ code: '23503' });
   });

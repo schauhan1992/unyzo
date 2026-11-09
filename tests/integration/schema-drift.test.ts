@@ -14,6 +14,7 @@ const POSTGRES_TYPE: Record<string, string> = {
   jsonb: 'jsonb',
   'timestamp with time zone': 'timestamp with time zone',
   'text[]': 'ARRAY',
+  'uuid[]': 'ARRAY',
 };
 
 describe('Drizzle definitions match the migrated database', () => {

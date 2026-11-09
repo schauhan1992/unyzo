@@ -64,13 +64,19 @@ const syncRun = z.strictObject({
   attempts: z.number().int().min(0),
   errorCode: z.string().nullable(),
   skuCount: z.number().int().min(0).nullable(),
+  // Set only when the run completes (ADR-011).
+  userCount: z.number().int().min(0).nullable(),
+  assignmentCount: z.number().int().min(0).nullable(),
   createdAt: timestamp,
   startedAt: timestamp.nullable(),
   finishedAt: timestamp.nullable(),
 });
 
+// Microsoft IDs are GUIDs, but not always RFC 4122 versions, so they're described as plain GUIDs.
+const microsoftId = z.guid();
+
 const license = z.strictObject({
-  skuId: z.uuid(),
+  skuId: microsoftId,
   skuPartNumber: z.string(),
   appliesTo: z.string(),
   capabilityStatus: z.string(),
@@ -81,6 +87,27 @@ const license = z.strictObject({
   assigned: z.number().int().min(0),
   // Negative when more licenses are assigned than are active (ADR-010).
   available: z.number().int(),
+});
+
+const providerUser = z.strictObject({
+  objectId: microsoftId,
+  // For display only. The object ID identifies the user.
+  userPrincipalName: z.string(),
+  displayName: z.string().nullable(),
+  accountEnabled: z.boolean().nullable(),
+  licenses: z.array(
+    z.strictObject({
+      skuId: microsoftId,
+      // Null when the license isn't in the same snapshot's license list.
+      skuPartNumber: z.string().nullable(),
+      // GROUP licenses are inherited and can only be changed through the group (AT-009).
+      source: z.enum(['DIRECT', 'GROUP']),
+      groupId: microsoftId.nullable(),
+      state: z.string().nullable(),
+      errorCode: z.string().nullable(),
+      disabledPlanCount: z.number().int().min(0),
+    }),
+  ),
 });
 
 const connectionId = { connectionId: z.uuid() };
@@ -485,6 +512,36 @@ export const routes = {
       data: z.array(license),
     }),
     errors: [{ status: 404, description: 'No such connection in this organization' }],
+  }),
+
+  listUsers: defineRoute({
+    id: 'listUsers',
+    method: 'GET',
+    path: '/v1/connections/{connectionId}/users',
+    summary: 'Users and their licenses from the last complete sync, sorted by name',
+    tag: 'Licenses',
+    access: { kind: 'permission', permission: 'license.read' },
+    status: 200,
+    params: connectionId,
+    query: z.strictObject({
+      limit: z.coerce.number().int().min(1).max(200).default(50),
+      // The last user's object ID from the previous page, so no names appear in URLs.
+      cursor: z.string().max(64).optional(),
+      // Only users holding this license, directly or from a group.
+      skuId: microsoftId.optional(),
+    }),
+    response: z.strictObject({
+      connectionId: z.uuid(),
+      connectionStatus: connection.shape.status,
+      syncedAt: timestamp.nullable(),
+      lastSyncError: z.string().nullable(),
+      data: z.array(providerUser),
+      nextCursor: z.string().nullable(),
+    }),
+    errors: [
+      { status: 400, description: 'VALIDATION_FAILED: a bad query or pagination cursor' },
+      { status: 404, description: 'No such connection in this organization' },
+    ],
   }),
 } as const;
 

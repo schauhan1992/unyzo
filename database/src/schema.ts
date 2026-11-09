@@ -218,9 +218,46 @@ export const syncRuns = pgTable('sync_runs', {
   claimToken: uuid('claim_token'),
   errorCode: text('error_code'),
   skuCount: integer('sku_count'),
+  stage: text('stage').notNull().default('LICENSES').$type<SyncStage>(),
+  nextLink: text('next_link'),
+  pagesFetched: integer('pages_fetched').notNull().default(0),
+  userCount: integer('user_count'),
+  assignmentCount: integer('assignment_count'),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
   startedAt: timestamptz('started_at'),
   finishedAt: timestamptz('finished_at'),
+});
+
+export type SyncStage = 'LICENSES' | 'USERS' | 'FINALIZING';
+
+export const providerUsers = pgTable('provider_users', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  syncRunId: uuid('sync_run_id').notNull(),
+  objectId: uuid('object_id').notNull(),
+  userPrincipalName: text('user_principal_name').notNull(),
+  displayName: text('display_name'),
+  accountEnabled: boolean('account_enabled'),
+  sortName: text('sort_name').generatedAlwaysAs(
+    sql`lower(COALESCE(display_name, user_principal_name))`,
+  ),
+});
+
+export const licenseAssignments = pgTable('license_assignments', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  syncRunId: uuid('sync_run_id').notNull(),
+  userObjectId: uuid('user_object_id').notNull(),
+  skuId: uuid('sku_id').notNull(),
+  assignedByGroup: uuid('assigned_by_group'),
+  state: text('state'),
+  errorCode: text('error_code'),
+  disabledPlans: uuid('disabled_plans')
+    .array()
+    .notNull()
+    .default(sql`'{}'`),
 });
 
 export const tenantSkus = pgTable('tenant_skus', {

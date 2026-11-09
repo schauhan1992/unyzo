@@ -1,7 +1,7 @@
 # Phase 1 plan: Microsoft 365 connection and license inventory
 
 - **Status:** Approved by the owner on 2026-11-09, with decisions D1 to D4 confirmed (section 10).
-  Nothing in this plan is built yet.
+  Slices 1 to 3 are built (ADR-009, ADR-010, ADR-011). Slices 4 and 5 are not.
 - **Date:** 2026-11-09
 - **PRD scope:** UNY-011 to UNY-020 (Section 10, Phase 1), with Sections 3.1, 5, 6, 6.1, 6.2, 6.3 and
   11 (AT-005 to AT-009)
