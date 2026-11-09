@@ -4,6 +4,15 @@ const base = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   DATABASE_URL: z.string().min(1),
+  // Where Microsoft returns the browser after sign-in and consent. Production must use https.
+  WEB_BASE_URL: z
+    .url({ protocol: /^https?$/ })
+    .default('http://localhost:3100')
+    .transform((url) => url.replace(/\/+$/, '')),
+  // The inventory app registration (ADR-009, plan D5). Optional: without it, connecting is
+  // unavailable and says so.
+  MICROSOFT_INVENTORY_CLIENT_ID: z.uuid().optional(),
+  MICROSOFT_INVENTORY_CLIENT_SECRET: z.string().min(1).optional(),
 });
 
 const auth = z.discriminatedUnion('AUTH_PROVIDER', [
@@ -12,7 +21,6 @@ const auth = z.discriminatedUnion('AUTH_PROVIDER', [
     AUTH_PROVIDER: z.literal('entra'),
     ENTRA_CLIENT_ID: z.uuid(),
     ENTRA_CLIENT_SECRET: z.string().min(1),
-    WEB_BASE_URL: z.url({ protocol: /^https?$/ }).transform((url) => url.replace(/\/+$/, '')),
   }),
 ]);
 
@@ -27,6 +35,14 @@ export function loadConfig(env: Record<string, string | undefined>): ApiConfig {
     throw new Error(`Invalid API configuration:\n${problems.join('\n')}`);
   }
   const config = result.data;
+  if (
+    (config.MICROSOFT_INVENTORY_CLIENT_ID === undefined) !==
+    (config.MICROSOFT_INVENTORY_CLIENT_SECRET === undefined)
+  ) {
+    throw new Error(
+      'Invalid API configuration: set both MICROSOFT_INVENTORY_CLIENT_ID and MICROSOFT_INVENTORY_CLIENT_SECRET, or neither',
+    );
+  }
   if (config.NODE_ENV === 'production') {
     if (config.AUTH_PROVIDER === 'dev') {
       throw new Error('Invalid API configuration: AUTH_PROVIDER=dev is not allowed in production');

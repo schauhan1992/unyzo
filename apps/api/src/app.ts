@@ -27,11 +27,16 @@ import { OrganizationsService } from './modules/organizations.service.js';
 import { FeatureFlagsService } from './modules/feature-flags.service.js';
 import { PlatformFeatureFlagsController } from './modules/platform-feature-flags.controller.js';
 import { SessionsService } from './modules/sessions.service.js';
-import { API_CONFIG, AUTH_PROVIDER, ENTRA_FETCH, PG_POOL } from './tokens.js';
+import { API_CONFIG, AUTH_PROVIDER, ENTRA_FETCH, MICROSOFT_GRAPH, PG_POOL } from './tokens.js';
+import { ConnectionsController } from './modules/connections.controller.js';
+import { ConnectionsService } from './modules/connections.service.js';
+import { GraphClient, type GraphClientOptions } from '@unyzo/microsoft-graph';
 
 export interface AppOverrides {
   /** Replaces the HTTP client used to call Microsoft, so tests can run against a fake Entra. */
   entraFetch?: FetchLike;
+  /** Graph client settings, so tests can avoid real waits. */
+  graphOptions?: GraphClientOptions;
 }
 
 class PoolLifecycle implements OnModuleDestroy {
@@ -43,6 +48,7 @@ class PoolLifecycle implements OnModuleDestroy {
 }
 
 const SHARED_CONTROLLERS = [
+  ConnectionsController,
   HealthController,
   AuthController,
   MeController,
@@ -98,6 +104,22 @@ class AppModule {
         PoolLifecycle,
         OrganizationsService,
         FeatureFlagsService,
+        ConnectionsService,
+        {
+          provide: MICROSOFT_GRAPH,
+          inject: [ENTRA_FETCH],
+          useFactory: (fetchFn: FetchLike) =>
+            config.MICROSOFT_INVENTORY_CLIENT_ID && config.MICROSOFT_INVENTORY_CLIENT_SECRET
+              ? new GraphClient(
+                  fetchFn,
+                  {
+                    clientId: config.MICROSOFT_INVENTORY_CLIENT_ID,
+                    clientSecret: config.MICROSOFT_INVENTORY_CLIENT_SECRET,
+                  },
+                  overrides.graphOptions,
+                )
+              : null,
+        },
         { provide: APP_GUARD, useClass: AccessGuard },
         { provide: APP_FILTER, useClass: ApiExceptionFilter },
       ],

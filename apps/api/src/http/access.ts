@@ -143,7 +143,7 @@ export class AccessGuard implements CanActivate {
       return row?.status;
     });
     if (status !== 'ACTIVE') throw unauthenticated;
-    return { userId };
+    return { userId, issuer: identity.issuer };
   }
 
   private async authorizeTenant(

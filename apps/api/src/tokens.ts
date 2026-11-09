@@ -1,4 +1,6 @@
 export const API_CONFIG = Symbol('API_CONFIG');
 export const PG_POOL = Symbol('PG_POOL');
 export const AUTH_PROVIDER = Symbol('AUTH_PROVIDER');
+/** The HTTP client for every call to Microsoft: sign-in, tokens and Graph. Tests replace it. */
 export const ENTRA_FETCH = Symbol('ENTRA_FETCH');
+export const MICROSOFT_GRAPH = Symbol('MICROSOFT_GRAPH');

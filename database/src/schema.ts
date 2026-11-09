@@ -186,3 +186,15 @@ export const outboxDeliveries = pgTable('outbox_deliveries', {
   organizationId: uuid('organization_id').notNull(),
   processedAt: timestamptz('processed_at').notNull().defaultNow(),
 });
+
+export const providerConnections = pgTable('provider_connections', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  provider: text('provider').notNull().$type<'MICROSOFT_365'>(),
+  externalTenantId: text('external_tenant_id').notNull(),
+  status: text('status').notNull().$type<'ACTIVE' | 'DEGRADED' | 'REVOKED' | 'DISCONNECTED'>(),
+  connectedByUserId: uuid('connected_by_user_id').notNull(),
+  connectedAt: timestamptz('connected_at').notNull().defaultNow(),
+  lastVerifiedAt: timestamptz('last_verified_at').notNull().defaultNow(),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});

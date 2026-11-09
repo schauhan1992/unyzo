@@ -223,6 +223,9 @@ importers:
       '@unyzo/feature-flags':
         specifier: workspace:*
         version: link:../../packages/feature-flags
+      '@unyzo/microsoft-graph':
+        specifier: workspace:*
+        version: link:../../packages/microsoft-graph
       '@unyzo/tenancy':
         specifier: workspace:*
         version: link:../../packages/tenancy
@@ -360,6 +363,8 @@ importers:
 
   packages/feature-flags: {}
 
+  packages/microsoft-graph: {}
+
   packages/outbox:
     dependencies:
       '@unyzo/database':
@@ -427,6 +432,9 @@ importers:
       '@unyzo/feature-flags':
         specifier: workspace:*
         version: link:../packages/feature-flags
+      '@unyzo/microsoft-graph':
+        specifier: workspace:*
+        version: link:../packages/microsoft-graph
       '@unyzo/outbox':
         specifier: workspace:*
         version: link:../packages/outbox

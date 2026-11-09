@@ -1,0 +1,155 @@
+import { redirect } from 'next/navigation';
+import { AppShell } from '@/components/app-shell';
+import { FailureNotice, Notice } from '@/components/states';
+import { startMicrosoftConnection } from '@/lib/connection-actions';
+import { apiRequest, loadSession, type Connection, type CurrentOrganization } from '@/lib/api';
+
+const ERRORS: Record<string, { title: string; body: string }> = {
+  declined: {
+    title: 'Microsoft didn’t grant access',
+    body: 'The approval was cancelled or declined. Nothing was connected.',
+  },
+  expired: {
+    title: 'That connection attempt expired',
+    body: 'Approval must finish within 10 minutes, in the browser where it started. Try again.',
+  },
+  FEATURE_DISABLED: {
+    title: 'Not available for your organization yet',
+    body: 'Microsoft 365 connections are in a limited beta. Contact Unyzo to join.',
+  },
+  MICROSOFT_ACCOUNT_REQUIRED: {
+    title: 'Sign in with Microsoft first',
+    body: 'Only someone signed in with a work account from the tenant being connected can connect it.',
+  },
+  MICROSOFT_NOT_CONFIGURED: {
+    title: 'Connections aren’t set up on this server',
+    body: 'An administrator needs to configure the Microsoft inventory app.',
+  },
+  TENANT_MISMATCH: {
+    title: 'That’s a different Microsoft 365 tenant',
+    body: 'You can only connect the tenant you are signed in with. The attempt was recorded in the audit log.',
+  },
+  TENANT_ALREADY_CONNECTED: {
+    title: 'This tenant is connected to another organization',
+    body: 'A Microsoft 365 tenant can be connected to only one Unyzo organization at a time.',
+  },
+  CONSENT_NOT_GRANTED: {
+    title: 'Microsoft didn’t confirm access',
+    body: 'A Microsoft 365 administrator must approve Unyzo’s read-only access. Ask them to try connecting.',
+  },
+  MISSING_PERMISSIONS: {
+    title: 'Some permissions were not approved',
+    body: 'Unyzo needs both read-only permissions it requested. Ask your administrator to approve them, then reconnect.',
+  },
+  MICROSOFT_UNAVAILABLE: {
+    title: 'Microsoft 365 couldn’t be reached',
+    body: 'Nothing was connected. Try again shortly.',
+  },
+};
+
+const STATUS_LABELS: Record<Connection['status'], string> = {
+  ACTIVE: 'Connected',
+  DEGRADED: 'Connected, with problems',
+  REVOKED: 'Access removed in Microsoft',
+  DISCONNECTED: 'Disconnected',
+};
+
+function formatDate(value: string): string {
+  return new Date(value).toLocaleString('en-GB', { timeZone: 'UTC' }) + ' UTC';
+}
+
+export default async function ConnectionsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string; result?: string }>;
+}) {
+  const session = await loadSession();
+  if (session.kind === 'unauthenticated') redirect('/sign-in');
+  if (session.kind !== 'ok') {
+    return (
+      <main>
+        <FailureNotice result={session} />
+      </main>
+    );
+  }
+  const { me, organizationId } = session.data;
+  if (!organizationId) redirect('/');
+  const { error, result } = await searchParams;
+
+  const [organization, connections] = await Promise.all([
+    apiRequest<CurrentOrganization>('/v1/organizations/current', { organizationId }),
+    apiRequest<{ data: Connection[] }>('/v1/connections', { organizationId }),
+  ]);
+  if (organization.kind === 'unauthenticated' || connections.kind === 'unauthenticated') {
+    redirect('/sign-in');
+  }
+  const canConnect =
+    organization.kind === 'ok' &&
+    organization.data.permissions.includes('connection.authorize') &&
+    organization.data.features.includes('microsoft_connect');
+  const failure = error ? (ERRORS[error] ?? null) : null;
+
+  return (
+    <AppShell me={me} organizationId={organizationId}>
+      <h1>Connections</h1>
+      <p className="subtitle">
+        Unyzo reads licenses and users from Microsoft 365. It has read-only access and can’t change
+        anything in your tenant.
+      </p>
+      {result === 'connected' ? (
+        <Notice title="Microsoft 365 is connected">
+          Access was verified. License inventory will appear once syncing is available.
+        </Notice>
+      ) : null}
+      {error ? (
+        <Notice title={failure?.title ?? 'That didn’t work'} tone="warning">
+          {failure?.body ?? 'The connection couldn’t be completed. Try again.'}
+        </Notice>
+      ) : null}
+
+      {connections.kind !== 'ok' ? (
+        <FailureNotice result={connections} />
+      ) : connections.data.data.length === 0 ? (
+        <Notice title="No Microsoft 365 tenant connected">
+          {canConnect
+            ? 'Connect your tenant to see your licenses. You need to be a Microsoft 365 administrator, or ask one to approve the request.'
+            : 'Microsoft 365 connections aren’t available for your organization or your role yet.'}
+        </Notice>
+      ) : (
+        <section className="panel">
+          <h2>Microsoft 365</h2>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Tenant ID</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Connected</th>
+                  <th scope="col">Last verified</th>
+                </tr>
+              </thead>
+              <tbody>
+                {connections.data.data.map((connection) => (
+                  <tr key={connection.id}>
+                    <td className="mono">{connection.tenantId}</td>
+                    <td>{STATUS_LABELS[connection.status]}</td>
+                    <td>{formatDate(connection.connectedAt)}</td>
+                    <td>{formatDate(connection.lastVerifiedAt)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {canConnect ? (
+        <form action={startMicrosoftConnection}>
+          <button type="submit" className="primary-action connect-action">
+            Connect Microsoft 365
+          </button>
+        </form>
+      ) : null}
+    </AppShell>
+  );
+}

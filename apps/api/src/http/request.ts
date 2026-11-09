@@ -6,6 +6,15 @@ import type { NextFunction, Request, Response } from 'express';
 
 export interface Actor {
   userId: string;
+  /** Issuer of the identity behind this request. For Entra sign-in it contains the user's tenant. */
+  issuer: string;
+}
+
+const ENTRA_ISSUER = /^https:\/\/login\.microsoftonline\.com\/([0-9a-f-]{36})\/v2\.0$/;
+
+/** The Microsoft tenant of the signed-in user, from their validated identity. Null if not Entra. */
+export function actorMicrosoftTenant(actor: Actor): string | null {
+  return ENTRA_ISSUER.exec(actor.issuer)?.[1] ?? null;
 }
 
 export interface UnyzoRequest extends Request {

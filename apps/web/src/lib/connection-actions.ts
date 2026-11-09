@@ -1,0 +1,31 @@
+'use server';
+
+import { cookies } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { apiSend, baseCookie, CONSENT_FLOW_COOKIE, errorCodeOf, loadSession } from './api';
+
+/**
+ * Starts Microsoft admin consent. The flow secret and the organization stay in a cookie bound to this
+ * browser, so the callback can only complete the flow this browser began.
+ */
+export async function startMicrosoftConnection(): Promise<void> {
+  const session = await loadSession();
+  if (session.kind === 'unauthenticated') redirect('/sign-in');
+  const organizationId = session.kind === 'ok' ? session.data.organizationId : null;
+  if (!organizationId) redirect('/connections?error=failed');
+
+  const result = await apiSend('/v1/connections/microsoft/consent-session', {
+    method: 'POST',
+    organizationId,
+  });
+  const started = result.body as { consentUrl?: string; flowSecret?: string } | null;
+  if (result.status !== 200 || !started?.consentUrl || !started.flowSecret) {
+    redirect(`/connections?error=${errorCodeOf(result.body) ?? 'failed'}`);
+  }
+
+  (await cookies()).set(CONSENT_FLOW_COOKIE, `${organizationId}|${started.flowSecret}`, {
+    ...baseCookie,
+    maxAge: 10 * 60,
+  });
+  redirect(started.consentUrl);
+}

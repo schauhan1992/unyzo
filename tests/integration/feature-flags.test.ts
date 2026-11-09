@@ -328,10 +328,10 @@ describe('features reported to an organization', () => {
   });
 
   it('never reports a feature that has not shipped, even when turned on', async () => {
-    const created = await setOverride('microsoft_connect', 'ORGANIZATION', orgA, true).expect(200);
-    expect(await features(owner, orgA)).not.toContain('microsoft_connect');
+    const created = await setOverride('migration_studio', 'ORGANIZATION', orgA, true).expect(200);
+    expect(await features(owner, orgA)).not.toContain('migration_studio');
     await api()
-      .delete(`/v1/platform/feature-flags/microsoft_connect/overrides/${created.body.id}`)
+      .delete(`/v1/platform/feature-flags/migration_studio/overrides/${created.body.id}`)
       .set(as(admin))
       .expect(204);
   });

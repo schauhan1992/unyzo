@@ -298,3 +298,13 @@ input:not([type='hidden']) {
   color: var(--muted);
   font-size: 13px;
 }
+
+.mono {
+  font-family: ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.connect-action {
+  width: auto;
+  padding: 10px 20px;
+}

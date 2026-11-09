@@ -5,6 +5,7 @@ export const SESSION_COOKIE = 'unyzo_session';
 export const ORGANIZATION_COOKIE = 'unyzo_organization';
 export const AUTH_FLOW_COOKIE = 'unyzo_auth_flow';
 export const SIGN_IN_REFERENCE_COOKIE = 'unyzo_sign_in_reference';
+export const CONSENT_FLOW_COOKIE = 'unyzo_consent_flow';
 
 export const baseCookie = {
   httpOnly: true,
@@ -67,6 +68,43 @@ export async function apiRequest<T>(
   return { kind: 'error', correlationId: response.headers.get('x-correlation-id') };
 }
 
+/** Like apiRequest, but keeps the API's error code, for flows that explain each failure. */
+export async function apiSend(
+  path: string,
+  options: RequestOptions = {},
+): Promise<{ status: number; body: unknown }> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const headers: Record<string, string> = {};
+  if (token) headers['authorization'] = `Bearer ${token}`;
+  if (options.organizationId) headers['x-organization-id'] = options.organizationId;
+  if (options.body !== undefined) headers['content-type'] = 'application/json';
+  try {
+    const response = await fetch(`${apiBaseUrl()}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      cache: 'no-store',
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
+export function errorCodeOf(body: unknown): string | null {
+  const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
+  return typeof code === 'string' ? code : null;
+}
+
+export interface Connection {
+  id: string;
+  provider: 'MICROSOFT_365';
+  tenantId: string;
+  status: 'ACTIVE' | 'DEGRADED' | 'REVOKED' | 'DISCONNECTED';
+  connectedAt: string;
+  lastVerifiedAt: string;
+}
+
 export interface Me {
   user: { id: string; email: string; displayName: string };
   memberships: { organizationId: string; organizationName: string; organizationType: string }[];
@@ -96,6 +134,7 @@ export interface CurrentOrganization {
   countryCode: string;
   currency: string;
   permissions: string[];
+  features: string[];
 }
 
 export interface Member {

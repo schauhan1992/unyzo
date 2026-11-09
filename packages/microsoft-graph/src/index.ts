@@ -1,0 +1,210 @@
+/**
+ * Read-only Microsoft Graph access with application permissions (ADR-009). Tokens are short-lived,
+ * held in memory only, and obtained per tenant with Unyzo's own app credential.
+ */
+const LOGIN_HOST = 'https://login.microsoftonline.com';
+export const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
+const GRAPH_SCOPE = 'https://graph.microsoft.com/.default';
+const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Exactly what the inventory app requests. Nothing that can change a tenant (PRD DON'T 04). */
+export const INVENTORY_PERMISSIONS = ['LicenseAssignment.Read.All', 'User.Read.All'] as const;
+
+export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface AppCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
+/**
+ * What went wrong, without Microsoft's error text, which can contain tenant details.
+ * - `not_consented`: the tenant has not granted Unyzo access, or has removed it.
+ * - `forbidden`: access is granted, but not a permission this call needs.
+ * - `throttled`: still throttled after the allowed retries.
+ * - `unavailable`: Microsoft failed or could not be reached.
+ * - `misconfigured`: Unyzo's own app credential was rejected.
+ * - `invalid_response`: Microsoft answered with something unexpected.
+ */
+export type MicrosoftErrorKind =
+  | 'not_consented'
+  | 'forbidden'
+  | 'throttled'
+  | 'unavailable'
+  | 'misconfigured'
+  | 'invalid_response';
+
+export class MicrosoftError extends Error {
+  constructor(readonly kind: MicrosoftErrorKind) {
+    super(`Microsoft request failed: ${kind}`);
+  }
+}
+
+export function isTenantId(value: string): boolean {
+  return TENANT_ID.test(value);
+}
+
+export function buildAdminConsentUrl(input: {
+  clientId: string;
+  redirectUri: string;
+  state: string;
+}): string {
+  const url = new URL(`${LOGIN_HOST}/organizations/v2.0/adminconsent`);
+  url.search = new URLSearchParams({
+    client_id: input.clientId,
+    scope: GRAPH_SCOPE,
+    redirect_uri: input.redirectUri,
+    state: input.state,
+  }).toString();
+  return url.toString();
+}
+
+/** Seconds or an HTTP date, as Graph may send either. Null when absent or unreadable. */
+export function parseRetryAfter(value: string | null, now: number): number | null {
+  if (!value) return null;
+  if (/^\d+$/.test(value.trim())) return Number(value.trim()) * 1_000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : Math.max(0, date - now);
+}
+
+export interface GraphClientOptions {
+  maxAttempts?: number;
+  maxWaitMs?: number;
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+interface CachedToken {
+  token: string;
+  expiresAt: number;
+}
+
+const TOKEN_REFRESH_MARGIN_MS = 60_000;
+
+export class GraphClient {
+  private readonly tokens = new Map<string, CachedToken>();
+  private readonly maxAttempts: number;
+  private readonly maxWaitMs: number;
+  private readonly timeoutMs: number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
+
+  constructor(
+    private readonly fetchFn: FetchLike,
+    private readonly credentials: AppCredentials,
+    options: GraphClientOptions = {},
+  ) {
+    this.maxAttempts = options.maxAttempts ?? 4;
+    this.maxWaitMs = options.maxWaitMs ?? 60_000;
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.now = options.now ?? Date.now;
+  }
+
+  /** A GET to Graph for one tenant. Retries throttling and transient failures within limits. */
+  async get<T>(tenantId: string, path: string): Promise<T> {
+    if (!isTenantId(tenantId)) throw new Error('Invalid tenant ID');
+    if (!path.startsWith('/')) throw new Error('Graph paths must start with /');
+
+    let refreshedToken = false;
+    for (let attempt = 1; ; attempt += 1) {
+      const token = await this.token(tenantId);
+      const response = await this.send(`${GRAPH_BASE}${path}`, {
+        headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+      });
+
+      if (response.ok) {
+        try {
+          return (await response.json()) as T;
+        } catch {
+          throw new MicrosoftError('invalid_response');
+        }
+      }
+      if (response.status === 401 && !refreshedToken) {
+        // The cached token may have been invalidated early. Get a fresh one, once.
+        this.tokens.delete(tenantId);
+        refreshedToken = true;
+        continue;
+      }
+      if (response.status === 401) throw new MicrosoftError('not_consented');
+      if (response.status === 403) throw new MicrosoftError('forbidden');
+
+      const retryable = response.status === 429 || response.status >= 500;
+      if (!retryable) throw new MicrosoftError('invalid_response');
+      if (attempt >= this.maxAttempts) {
+        throw new MicrosoftError(response.status === 429 ? 'throttled' : 'unavailable');
+      }
+      const suggested = parseRetryAfter(response.headers.get('retry-after'), this.now());
+      const backoff = 1_000 * 2 ** (attempt - 1);
+      await this.sleep(Math.min(suggested ?? backoff, this.maxWaitMs));
+    }
+  }
+
+  private async token(tenantId: string): Promise<string> {
+    const cached = this.tokens.get(tenantId);
+    if (cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_MS > this.now()) return cached.token;
+
+    const response = await this.send(`${LOGIN_HOST}/${tenantId}/oauth2/v2.0/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: this.credentials.clientId,
+        client_secret: this.credentials.clientSecret,
+        grant_type: 'client_credentials',
+        scope: GRAPH_SCOPE,
+      }).toString(),
+    });
+    const body = (await response.json().catch(() => null)) as {
+      access_token?: unknown;
+      expires_in?: unknown;
+      error?: unknown;
+    } | null;
+
+    if (!response.ok) {
+      if (response.status >= 500) throw new MicrosoftError('unavailable');
+      if (body?.error === 'invalid_client') throw new MicrosoftError('misconfigured');
+      throw new MicrosoftError('not_consented');
+    }
+    if (typeof body?.access_token !== 'string' || typeof body.expires_in !== 'number') {
+      throw new MicrosoftError('invalid_response');
+    }
+    this.tokens.set(tenantId, {
+      token: body.access_token,
+      expiresAt: this.now() + body.expires_in * 1_000,
+    });
+    return body.access_token;
+  }
+
+  private async send(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(this.timeoutMs) });
+    } catch {
+      throw new MicrosoftError('unavailable');
+    }
+  }
+}
+
+/**
+ * Proves a tenant granted both inventory permissions, with the smallest reads that need each one.
+ * Returns which permission is missing, if any.
+ */
+export async function verifyInventoryAccess(
+  client: GraphClient,
+  tenantId: string,
+): Promise<{ missing: (typeof INVENTORY_PERMISSIONS)[number] | null }> {
+  const checks = [
+    ['LicenseAssignment.Read.All', '/subscribedSkus?$select=skuId'],
+    ['User.Read.All', '/users?$top=1&$select=id'],
+  ] as const;
+  for (const [permission, path] of checks) {
+    try {
+      await client.get(tenantId, path);
+    } catch (error) {
+      if (error instanceof MicrosoftError && error.kind === 'forbidden')
+        return { missing: permission };
+      throw error;
+    }
+  }
+  return { missing: null };
+}
