@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "experimentalDecorators": true
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../../database" },
+    { "path": "../../packages/auditing" },
+    { "path": "../../packages/auth" },
+    { "path": "../../packages/authorization" },
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/feature-flags" },
+    { "path": "../../packages/tenancy" }
+  ]
+}

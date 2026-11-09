@@ -1,0 +1,26 @@
+{
+  "name": "@unyzo/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "@unyzo/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "openapi:generate": "tsx --conditions=@unyzo/source src/cli/openapi.ts",
+    "openapi:check": "tsx --conditions=@unyzo/source src/cli/openapi.ts --check"
+  },
+  "dependencies": {
+    "@unyzo/authorization": "workspace:*",
+    "@unyzo/database": "workspace:*",
+    "@unyzo/feature-flags": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
+  }
+}

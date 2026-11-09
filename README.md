@@ -1,0 +1,141 @@
+# Unyzo
+
+Microsoft 365 license visibility, optimization and migration orchestration for businesses and managed
+service providers.
+
+**Status: Phase 0, in progress.** This covers organizations, members, tenant isolation, authorization,
+audit basics, Microsoft Entra sign-in, feature flags and the outbox. Nothing reads Microsoft 365 data
+yet. See
+[Known gaps](#known-gaps).
+
+## Requirements
+
+- Node.js 24 or later, with Corepack (included with Node)
+- Docker, for local PostgreSQL
+
+## Setup
+
+Enable pnpm once for your user. If `corepack enable` reports a permissions error on Windows, add
+`--install-directory "$APPDATA/npm"`, and create that folder first if it doesn't exist.
+
+```bash
+corepack enable pnpm
+```
+
+```bash
+cp .env.example .env
+```
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm db:up
+```
+
+```bash
+pnpm db:bootstrap
+```
+
+```bash
+pnpm db:migrate
+```
+
+```bash
+pnpm db:seed
+```
+
+## Run locally
+
+Run each of these in its own terminal, then open <http://127.0.0.1:3100>. The sign-in page lists
+synthetic demo users.
+
+```bash
+pnpm dev:api
+```
+
+```bash
+pnpm dev:web
+```
+
+The outbox worker is optional locally, because nothing emits events yet:
+
+```bash
+pnpm dev:workers
+```
+
+If your `.env` predates the worker, copy `UNYZO_WORKER_DB_PASSWORD` and `DATABASE_WORKER_URL` from
+`.env.example`, then run `pnpm db:bootstrap` again to create the worker role.
+
+| Demo user | Shows                                                                                                                          |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Asha      | Owner of Acme: full organization view                                                                                          |
+| Ravi      | Read-only auditor at Acme: can read the audit log, cannot manage members                                                       |
+| Nia       | Owner of Northwind: sees nothing from Acme                                                                                     |
+| Tej       | Technician at Bluebridge MSP: no audit access, and no access to Acme even though Bluebridge has an active relationship with it |
+| Priya     | Unyzo platform admin: can manage feature flags, but sees no customer data                                                      |
+
+## Checks
+
+| Command                 | What it does                                            |
+| ----------------------- | ------------------------------------------------------- |
+| `pnpm format:check`     | Prettier                                                |
+| `pnpm lint`             | ESLint with strict TypeScript rules                     |
+| `pnpm typecheck`        | TypeScript for all projects                             |
+| `pnpm build`            | Production build of the API, packages and web app       |
+| `pnpm test`             | All tests. Needs `pnpm db:up`                           |
+| `pnpm test:unit`        | Tests that need no database                             |
+| `pnpm test:integration` | API, row-level security and pooled-connection tests     |
+| `pnpm test:coverage`    | All tests, with a report in `coverage/`                 |
+| `pnpm openapi:generate` | Regenerate `docs/api/openapi.json` after a route change |
+| `pnpm openapi:check`    | Fail if `docs/api/openapi.json` is out of date          |
+
+Integration tests drop and recreate a database named `unyzo_test`. They refuse to do this on a
+non-local server. Your development database `unyzo` is not touched.
+
+## Migrations
+
+Migrations are hand-written SQL in `database/migrations`, numbered and forward-only.
+
+- Add a new file for every change. The runner refuses to continue if an applied migration was edited.
+- Every new table must have forced row-level security with policies, or be added deliberately to the
+  allowlist in `tests/security/rls-policies.test.ts`. That test fails until you decide.
+- Update `database/src/schema.ts` to match. A drift test compares it with the migrated database.
+
+## Layout
+
+```text
+apps/api              NestJS API
+apps/web              Next.js web app
+apps/workers          Outbox worker
+packages/authorization  Permission registry and role policies
+packages/tenancy        Transaction-local tenant context
+packages/auth           Microsoft Entra sign-in and local development tokens
+packages/auditing       Audit event writers
+packages/feature-flags  Flag list and evaluation
+packages/outbox         Transactional outbox and dispatcher
+packages/contracts      Route contracts and OpenAPI generation
+database              SQL migrations, seeds and typed schema
+tests                 Unit, integration and security tests
+docs/adr              Architecture decisions
+docs/api              Generated OpenAPI document
+```
+
+Start with [ADR-002](docs/adr/ADR-002-tenancy-and-rls.md) to understand how tenant isolation works.
+
+## Known gaps
+
+The following are not built yet:
+
+- **Sign-in:** Microsoft Entra sign-in is built but **has not been tested against real Microsoft**, so
+  UNY-003 stays open until the checks in the
+  [setup runbook](docs/runbooks/entra-sign-in-setup.md) pass. Idle timeouts and a session list are also
+  missing.
+- **Infrastructure:** Azure Key Vault (UNY-007), Terraform, and telemetry.
+- **Reliability:** idempotency keys on organization creation, and rate limiting. The outbox works but
+  has no event types yet, no view or alert for dead events, and no worker health check.
+- **Product controls:** invitations and registration. Feature flags work, but the platform audit log has no screen yet, and only `public_enrollment` gates anything today.
+- **API contract:** the web app does not yet use generated client types, and the OpenAPI document is not checked by a full validator.
+- **Partner access:** grants exist as data, but they are never evaluated, so partners are always
+  denied (UNY-031).

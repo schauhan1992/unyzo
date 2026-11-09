@@ -1,0 +1,5 @@
+pnpm-lock.yaml
+coverage
+dist
+.next
+docs/api/openapi.json

@@ -1,0 +1,43 @@
+{
+  "name": "unyzo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.18.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "typecheck": "tsc -b tsconfig.json && pnpm --filter @unyzo/web typecheck",
+    "build": "tsc -b tsconfig.json && pnpm --filter @unyzo/web build",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:coverage": "vitest run --coverage",
+    "openapi:generate": "pnpm --filter @unyzo/contracts openapi:generate",
+    "openapi:check": "pnpm --filter @unyzo/contracts openapi:check",
+    "db:up": "docker compose up -d --wait postgres",
+    "db:down": "docker compose down",
+    "db:bootstrap": "pnpm --filter @unyzo/database bootstrap",
+    "db:migrate": "pnpm --filter @unyzo/database migrate",
+    "db:seed": "pnpm --filter @unyzo/database seed",
+    "db:provision-user": "pnpm --filter @unyzo/database provision-user",
+    "db:grant-platform-role": "pnpm --filter @unyzo/database grant-platform-role",
+    "dev:api": "pnpm --filter @unyzo/api dev",
+    "dev:web": "pnpm --filter @unyzo/web dev",
+    "dev:workers": "pnpm --filter @unyzo/workers dev"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.2",
+    "@vitest/coverage-v8": "^5.1.0",
+    "eslint": "^10.14.0",
+    "eslint-config-prettier": "^10.1.8",
+    "prettier": "^3.9.10",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.72.1",
+    "vitest": "^5.1.0"
+  }
+}

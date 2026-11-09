@@ -1,0 +1,347 @@
+import { PERMISSIONS } from '@unyzo/authorization';
+import { ORGANIZATION_TYPES } from '@unyzo/database';
+import { FEATURE_FLAG_KEYS } from '@unyzo/feature-flags';
+import { z } from 'zod';
+import { defineRoute } from './contract.js';
+
+// Responses use strict objects, so a handler that starts returning an unexpected field fails
+// response checking instead of leaking it.
+const timestamp = z.iso.datetime({ offset: true });
+const permission = z.enum(PERMISSIONS);
+const organizationType = z.enum(ORGANIZATION_TYPES);
+
+export const errorResponse = z.strictObject({
+  error: z.strictObject({
+    code: z.string(),
+    message: z.string(),
+    correlationId: z.string(),
+    details: z.unknown().optional(),
+  }),
+});
+
+const organization = z.strictObject({
+  id: z.uuid(),
+  name: z.string(),
+  type: organizationType,
+  status: z.enum(['ACTIVE', 'SUSPENDED']),
+  countryCode: z.string(),
+  currency: z.string(),
+  createdAt: timestamp,
+});
+
+/** Synthetic users from database/seeds/dev.sql. These are not real accounts. */
+export const DEV_USERS = [
+  { subject: 'acme-owner', label: 'Asha, owner of Acme Widgets' },
+  { subject: 'acme-auditor', label: 'Ravi, read-only auditor at Acme Widgets' },
+  { subject: 'northwind-owner', label: 'Nia, owner of Northwind Traders' },
+  { subject: 'bluebridge-tech', label: 'Tej, technician at Bluebridge MSP' },
+  { subject: 'platform-admin', label: 'Priya, Unyzo platform admin' },
+] as const;
+
+const flagKey = z.enum(FEATURE_FLAG_KEYS);
+const flagOverride = z.strictObject({
+  id: z.uuid(),
+  targetType: z.string(),
+  targetValue: z.string(),
+  enabled: z.boolean(),
+});
+
+export const routes = {
+  health: defineRoute({
+    id: 'getHealth',
+    method: 'GET',
+    path: '/v1/health',
+    summary: 'Report whether the API can reach its database',
+    tag: 'System',
+    access: { kind: 'public' },
+    status: 200,
+    response: z.strictObject({ status: z.enum(['ok', 'degraded']) }),
+    errors: [{ status: 503, description: 'The database cannot be reached' }],
+  }),
+
+  authOptions: defineRoute({
+    id: 'getAuthOptions',
+    method: 'GET',
+    path: '/v1/auth/options',
+    summary: 'Tell the sign-in page which sign-in method to offer',
+    tag: 'Authentication',
+    access: { kind: 'public' },
+    status: 200,
+    response: z.strictObject({ provider: z.enum(['dev', 'entra']) }),
+  }),
+
+  signOut: defineRoute({
+    id: 'signOut',
+    method: 'POST',
+    path: '/v1/auth/sign-out',
+    summary: 'End the current session',
+    tag: 'Authentication',
+    access: { kind: 'authenticated' },
+    status: 200,
+    response: z.strictObject({ logoutUrl: z.url().nullable() }),
+  }),
+
+  entraStart: defineRoute({
+    id: 'startEntraSignIn',
+    method: 'POST',
+    path: '/v1/auth/entra/start',
+    summary: 'Begin Microsoft Entra sign-in',
+    tag: 'Authentication',
+    access: { kind: 'public' },
+    status: 200,
+    response: z.strictObject({ authorizeUrl: z.url(), flowSecret: z.string() }),
+  }),
+
+  entraCallback: defineRoute({
+    id: 'completeEntraSignIn',
+    method: 'POST',
+    path: '/v1/auth/entra/callback',
+    summary: 'Complete Microsoft Entra sign-in and create a session',
+    tag: 'Authentication',
+    access: { kind: 'public' },
+    status: 200,
+    body: z.strictObject({
+      code: z.string().min(1).max(8192),
+      state: z.string().min(1).max(200),
+      flowSecret: z.string().min(1).max(200),
+    }),
+    bodyRequired: true,
+    response: z.strictObject({ sessionToken: z.string(), expiresAt: timestamp }),
+    errors: [
+      { status: 403, description: 'MFA_REQUIRED or IDENTITY_NOT_PROVISIONED' },
+      { status: 502, description: 'Microsoft sign-in is unavailable' },
+    ],
+  }),
+
+  devUsers: defineRoute({
+    id: 'listDevUsers',
+    method: 'GET',
+    path: '/v1/dev-auth/users',
+    summary: 'List synthetic local sign-in users',
+    tag: 'Development only',
+    access: { kind: 'public' },
+    status: 200,
+    devOnly: true,
+    response: z.strictObject({
+      data: z.array(z.strictObject({ subject: z.string(), label: z.string() })),
+    }),
+  }),
+
+  devToken: defineRoute({
+    id: 'issueDevToken',
+    method: 'POST',
+    path: '/v1/dev-auth/token',
+    summary: 'Sign in as a synthetic local user',
+    tag: 'Development only',
+    access: { kind: 'public' },
+    status: 200,
+    devOnly: true,
+    body: z.strictObject({ subject: z.enum(DEV_USERS.map((user) => user.subject)) }),
+    bodyRequired: true,
+    response: z.strictObject({ token: z.string() }),
+  }),
+
+  me: defineRoute({
+    id: 'getMe',
+    method: 'GET',
+    path: '/v1/me',
+    summary: 'The signed-in user, their organizations and platform permissions',
+    tag: 'Users',
+    access: { kind: 'authenticated' },
+    status: 200,
+    response: z.strictObject({
+      user: z.strictObject({ id: z.uuid(), email: z.string(), displayName: z.string() }),
+      memberships: z.array(
+        z.strictObject({
+          organizationId: z.uuid(),
+          organizationName: z.string(),
+          organizationType: organizationType,
+        }),
+      ),
+      platformPermissions: z.array(permission),
+    }),
+  }),
+
+  createOrganization: defineRoute({
+    id: 'createOrganization',
+    method: 'POST',
+    path: '/v1/organizations',
+    summary: 'Create an organization, with the caller as its first owner',
+    tag: 'Organizations',
+    access: { kind: 'authenticated' },
+    status: 201,
+    // Strict, so a forged organization ID fails validation (PRD AT-002).
+    body: z.strictObject({
+      name: z.string().trim().min(1).max(200),
+      type: organizationType,
+      countryCode: z.string().regex(/^[A-Z]{2}$/),
+      currency: z.string().regex(/^[A-Z]{3}$/),
+    }),
+    bodyRequired: true,
+    response: organization,
+    errors: [{ status: 403, description: 'FEATURE_DISABLED: enrollment is closed' }],
+  }),
+
+  currentOrganization: defineRoute({
+    id: 'getCurrentOrganization',
+    method: 'GET',
+    path: '/v1/organizations/current',
+    summary: 'The selected organization, with the caller’s permissions and enabled features',
+    tag: 'Organizations',
+    access: { kind: 'permission', permission: 'org.read' },
+    status: 200,
+    response: organization.extend({
+      permissions: z.array(permission),
+      features: z.array(flagKey),
+    }),
+  }),
+
+  listMembers: defineRoute({
+    id: 'listMembers',
+    method: 'GET',
+    path: '/v1/organizations/current/members',
+    summary: 'Members of the selected organization, with their roles',
+    tag: 'Organizations',
+    access: { kind: 'permission', permission: 'org.read' },
+    status: 200,
+    response: z.strictObject({
+      data: z.array(
+        z.strictObject({
+          id: z.uuid(),
+          userId: z.uuid(),
+          displayName: z.string(),
+          email: z.string(),
+          status: z.enum(['ACTIVE', 'SUSPENDED', 'REMOVED']),
+          roles: z.array(z.string()),
+        }),
+      ),
+    }),
+  }),
+
+  suspendMember: defineRoute({
+    id: 'suspendMember',
+    method: 'POST',
+    path: '/v1/organizations/current/members/{membershipId}/suspend',
+    summary: 'Suspend a member. Repeating it changes nothing.',
+    tag: 'Organizations',
+    access: { kind: 'permission', permission: 'org.members.manage' },
+    status: 200,
+    params: { membershipId: z.uuid() },
+    body: z.strictObject({}).optional(),
+    response: z.strictObject({ id: z.uuid(), status: z.literal('SUSPENDED') }),
+    errors: [
+      { status: 404, description: 'No such member in this organization' },
+      { status: 409, description: 'CANNOT_SUSPEND_SELF' },
+    ],
+  }),
+
+  listAuditEvents: defineRoute({
+    id: 'listAuditEvents',
+    method: 'GET',
+    path: '/v1/audit-events',
+    summary: 'The selected organization’s audit log, newest first',
+    tag: 'Audit',
+    access: { kind: 'permission', permission: 'audit.read' },
+    status: 200,
+    query: z.strictObject({
+      limit: z.coerce.number().int().min(1).max(100).default(50),
+      cursor: z.string().max(200).optional(),
+    }),
+    response: z.strictObject({
+      data: z.array(
+        z.strictObject({
+          id: z.uuid(),
+          actorUserId: z.uuid().nullable(),
+          action: z.string(),
+          outcome: z.enum(['ALLOWED', 'DENIED']),
+          targetType: z.string().nullable(),
+          targetId: z.string().nullable(),
+          correlationId: z.string(),
+          metadata: z.record(z.string(), z.unknown()),
+          occurredAt: timestamp,
+        }),
+      ),
+      nextCursor: z.string().nullable(),
+    }),
+  }),
+
+  listFeatureFlags: defineRoute({
+    id: 'listFeatureFlags',
+    method: 'GET',
+    path: '/v1/platform/feature-flags',
+    summary: 'All feature flags and their overrides',
+    tag: 'Platform',
+    access: { kind: 'platform', permission: 'platform.feature.manage' },
+    status: 200,
+    response: z.strictObject({
+      data: z.array(
+        z.strictObject({
+          key: z.string(),
+          enabled: z.boolean(),
+          description: z.string(),
+          inUse: z.boolean(),
+          overrides: z.array(flagOverride),
+        }),
+      ),
+    }),
+  }),
+
+  setFeatureFlagDefault: defineRoute({
+    id: 'setFeatureFlagDefault',
+    method: 'PUT',
+    path: '/v1/platform/feature-flags/{key}',
+    summary: 'Set a flag’s default. Repeating it changes nothing.',
+    tag: 'Platform',
+    access: { kind: 'platform', permission: 'platform.feature.manage' },
+    status: 200,
+    params: { key: flagKey },
+    body: z.strictObject({ enabled: z.boolean() }),
+    bodyRequired: true,
+    response: z.strictObject({ key: flagKey, enabled: z.boolean() }),
+  }),
+
+  setFeatureFlagOverride: defineRoute({
+    id: 'setFeatureFlagOverride',
+    method: 'PUT',
+    path: '/v1/platform/feature-flags/{key}/overrides',
+    summary: 'Create or update an override for an organization, country or organization type',
+    tag: 'Platform',
+    access: { kind: 'platform', permission: 'platform.feature.manage' },
+    status: 200,
+    params: { key: flagKey },
+    body: z.discriminatedUnion('targetType', [
+      z.strictObject({
+        targetType: z.literal('ORGANIZATION'),
+        targetValue: z.uuid().toLowerCase(),
+        enabled: z.boolean(),
+      }),
+      z.strictObject({
+        targetType: z.literal('COUNTRY'),
+        targetValue: z.string().regex(/^[A-Z]{2}$/),
+        enabled: z.boolean(),
+      }),
+      z.strictObject({
+        targetType: z.literal('ORGANIZATION_TYPE'),
+        targetValue: organizationType,
+        enabled: z.boolean(),
+      }),
+    ]),
+    bodyRequired: true,
+    response: flagOverride,
+  }),
+
+  removeFeatureFlagOverride: defineRoute({
+    id: 'removeFeatureFlagOverride',
+    method: 'DELETE',
+    path: '/v1/platform/feature-flags/{key}/overrides/{id}',
+    summary: 'Remove an override',
+    tag: 'Platform',
+    access: { kind: 'platform', permission: 'platform.feature.manage' },
+    status: 204,
+    params: { key: flagKey, id: z.uuid() },
+    response: null,
+    errors: [{ status: 404, description: 'No such override for this flag' }],
+  }),
+} as const;
+
+export type Routes = typeof routes;
