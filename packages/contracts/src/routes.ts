@@ -115,6 +115,24 @@ const providerUser = z.strictObject({
 
 const connectionId = { connectionId: z.uuid() };
 
+/** The users list's filters, shared by its CSV export. */
+const userFilters = {
+  // Only users holding this license, directly or from a group.
+  skuId: microsoftId.optional(),
+  // Part of a name or user principal name, ignoring case.
+  q: z.string().trim().min(2).max(100).optional(),
+  account: z.enum(['enabled', 'disabled']).optional(),
+  licensed: z.enum(['yes', 'no']).optional(),
+  // Users holding at least one license from this source (with skuId: that license).
+  source: z.enum(['DIRECT', 'GROUP']).optional(),
+};
+
+const exportErrors = [
+  { status: 400, description: 'VALIDATION_FAILED: a bad filter' },
+  { status: 404, description: 'No such connection in this organization' },
+  { status: 409, description: 'NO_DATA: no complete sync to export yet, or its data was deleted' },
+] as const;
+
 export const routes = {
   health: defineRoute({
     id: 'getHealth',
@@ -545,14 +563,7 @@ export const routes = {
       limit: z.coerce.number().int().min(1).max(200).default(50),
       // The last user's object ID from the previous page, so no names appear in URLs.
       cursor: z.string().max(64).optional(),
-      // Only users holding this license, directly or from a group.
-      skuId: microsoftId.optional(),
-      // Part of a name or user principal name, ignoring case.
-      q: z.string().trim().min(2).max(100).optional(),
-      account: z.enum(['enabled', 'disabled']).optional(),
-      licensed: z.enum(['yes', 'no']).optional(),
-      // Users holding at least one license from this source (with skuId: that license).
-      source: z.enum(['DIRECT', 'GROUP']).optional(),
+      ...userFilters,
     }),
     response: z.strictObject({
       connectionId: z.uuid(),
@@ -566,6 +577,36 @@ export const routes = {
       { status: 400, description: 'VALIDATION_FAILED: a bad query or pagination cursor' },
       { status: 404, description: 'No such connection in this organization' },
     ],
+  }),
+
+  exportLicenses: defineRoute({
+    id: 'exportLicenses',
+    method: 'GET',
+    path: '/v1/connections/{connectionId}/exports/licenses',
+    summary: 'The last complete sync’s licenses as a CSV file. Audited',
+    tag: 'Licenses',
+    access: { kind: 'permission', permission: 'license.read' },
+    status: 200,
+    params: connectionId,
+    response: null,
+    produces: 'text/csv',
+    errors: exportErrors,
+  }),
+
+  exportUsers: defineRoute({
+    id: 'exportUsers',
+    method: 'GET',
+    path: '/v1/connections/{connectionId}/exports/users',
+    summary:
+      'The last complete sync’s users as a CSV file, one row per license held, with the users list’s filters. Audited',
+    tag: 'Licenses',
+    access: { kind: 'permission', permission: 'license.read' },
+    status: 200,
+    params: connectionId,
+    query: z.strictObject(userFilters),
+    response: null,
+    produces: 'text/csv',
+    errors: exportErrors,
   }),
 
   inventorySummary: defineRoute({

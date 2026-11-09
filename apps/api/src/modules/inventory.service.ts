@@ -6,6 +6,7 @@ import {
   syncRuns,
   tenantSkus,
 } from '@unyzo/database';
+import { recordAllowed } from '@unyzo/auditing';
 import { queueSync } from '@unyzo/inventory';
 import {
   isUuid,
@@ -16,8 +17,47 @@ import {
 import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { ApiError } from '../http/errors.js';
+import { csvRow, exportFileName, UTF8_BOM, type CsvSink } from '../http/csv.js';
 import { PG_POOL } from '../tokens.js';
 import { connectionColumns, toConnectionView } from './connection-view.js';
+
+export interface UserFilters {
+  skuId?: string | undefined;
+  q?: string | undefined;
+  account?: 'enabled' | 'disabled' | undefined;
+  licensed?: 'yes' | 'no' | undefined;
+  source?: 'DIRECT' | 'GROUP' | undefined;
+}
+
+/** Users read per query while exporting: big enough to be quick, small enough to stream. */
+const EXPORT_BATCH = 1_000;
+
+const LICENSE_COLUMNS = [
+  'Product',
+  'SKU ID',
+  'Applies to',
+  'Status',
+  'Purchased',
+  'Expiring (warning)',
+  'Suspended',
+  'Locked out',
+  'Assigned',
+  'Available',
+];
+
+const USER_COLUMNS = [
+  'User principal name',
+  'Display name',
+  'Account',
+  'Object ID',
+  'License',
+  'SKU ID',
+  'Assigned',
+  'Group ID',
+  'State',
+  'Error',
+  'Plans turned off',
+];
 
 /**
  * The users-list cursor is the last user's object ID only. Names stay out of URLs, browser history
@@ -142,20 +182,9 @@ export class InventoryService {
   users(
     tenant: TrustedTenantContext,
     connectionId: string,
-    query: {
-      limit: number;
-      cursor?: string | undefined;
-      skuId?: string | undefined;
-      q?: string | undefined;
-      account?: 'enabled' | 'disabled' | undefined;
-      licensed?: 'yes' | 'no' | undefined;
-      source?: 'DIRECT' | 'GROUP' | undefined;
-    },
+    query: UserFilters & { limit: number; cursor?: string | undefined },
   ) {
     const cursor = query.cursor ? decodeUserCursor(query.cursor) : undefined;
-    const skuId = query.skuId?.toLowerCase();
-    // Matched as plain text: the user's %, _ and \ are not patterns.
-    const search = query.q ? `%${query.q.toLowerCase().replace(/[\\%_]/g, '\\$&')}%` : undefined;
     return withTenantTransaction(this.pool, tenant, async (db) => {
       const connection = await this.connection(db, tenant, connectionId);
       const [pointer] = await db
@@ -191,112 +220,268 @@ export class InventoryService {
         after = found;
       }
 
-      const rows = await db
-        .select({
-          objectId: providerUsers.objectId,
-          userPrincipalName: providerUsers.userPrincipalName,
-          displayName: providerUsers.displayName,
-          accountEnabled: providerUsers.accountEnabled,
-        })
-        .from(providerUsers)
-        .where(
-          and(
-            eq(providerUsers.syncRunId, runId),
-            after
-              ? sql`(${providerUsers.sortName}, ${providerUsers.objectId}) > (${after.sortName}, ${after.objectId}::uuid)`
-              : undefined,
-            skuId || query.source
-              ? sql`EXISTS (SELECT 1 FROM ${licenseAssignments} a
-                    WHERE a.sync_run_id = ${runId} AND a.user_object_id = ${providerUsers.objectId}
-                      ${skuId ? sql`AND a.sku_id = ${skuId}::uuid` : sql``}
-                      ${
-                        query.source === 'GROUP'
-                          ? sql`AND a.assigned_by_group IS NOT NULL`
-                          : query.source === 'DIRECT'
-                            ? sql`AND a.assigned_by_group IS NULL`
-                            : sql``
-                      })`
-              : undefined,
-            query.licensed
-              ? sql`${query.licensed === 'no' ? sql`NOT ` : sql``}EXISTS (
-                    SELECT 1 FROM ${licenseAssignments} a
-                    WHERE a.sync_run_id = ${runId} AND a.user_object_id = ${providerUsers.objectId})`
-              : undefined,
-            query.account
-              ? eq(providerUsers.accountEnabled, query.account === 'enabled')
-              : undefined,
-            search
-              ? sql`(${providerUsers.sortName} LIKE ${search}
-                    OR lower(${providerUsers.userPrincipalName}) LIKE ${search})`
-              : undefined,
-          ),
-        )
-        .orderBy(asc(providerUsers.sortName), asc(providerUsers.objectId))
-        .limit(query.limit + 1);
-      const page = rows.slice(0, query.limit);
-
-      const assignments = page.length
-        ? await db
-            .select({
-              userObjectId: licenseAssignments.userObjectId,
-              skuId: licenseAssignments.skuId,
-              skuPartNumber: tenantSkus.skuPartNumber,
-              groupId: licenseAssignments.assignedByGroup,
-              state: licenseAssignments.state,
-              errorCode: licenseAssignments.errorCode,
-              disabledPlanCount: sql<number>`cardinality(${licenseAssignments.disabledPlans})`,
-            })
-            .from(licenseAssignments)
-            .leftJoin(
-              tenantSkus,
-              and(
-                eq(tenantSkus.syncRunId, licenseAssignments.syncRunId),
-                eq(tenantSkus.skuId, licenseAssignments.skuId),
-              ),
-            )
-            .where(
-              and(
-                eq(licenseAssignments.syncRunId, runId),
-                inArray(
-                  licenseAssignments.userObjectId,
-                  page.map((user) => user.objectId),
-                ),
-              ),
-            )
-            .orderBy(
-              asc(tenantSkus.skuPartNumber),
-              asc(licenseAssignments.skuId),
-              sql`${licenseAssignments.assignedByGroup} NULLS FIRST`,
-            )
-        : [];
-      const byUser = new Map<string, typeof assignments>();
-      for (const a of assignments) {
-        const list = byUser.get(a.userObjectId) ?? [];
-        list.push(a);
-        byUser.set(a.userObjectId, list);
-      }
-
-      const last = page.at(-1);
+      const page = await this.usersPage(db, runId, query, after, query.limit);
       return {
         ...envelope,
-        data: page.map((user) => ({
-          objectId: user.objectId,
-          userPrincipalName: user.userPrincipalName,
-          displayName: user.displayName,
-          accountEnabled: user.accountEnabled,
-          licenses: (byUser.get(user.objectId) ?? []).map((a) => ({
-            skuId: a.skuId,
-            skuPartNumber: a.skuPartNumber,
-            source: a.groupId ? ('GROUP' as const) : ('DIRECT' as const),
-            groupId: a.groupId,
-            state: a.state,
-            errorCode: a.errorCode,
-            disabledPlanCount: Number(a.disabledPlanCount),
-          })),
-        })),
-        nextCursor: rows.length > query.limit && last ? last.objectId : null,
+        data: page.users,
+        nextCursor: page.hasMore ? (page.last?.objectId ?? null) : null,
       };
     });
+  }
+
+  /** The licenses CSV (ADR-013): every product in the last complete sync. Audited. */
+  exportLicenses(
+    tenant: TrustedTenantContext,
+    connectionId: string,
+    correlationId: string,
+    sink: CsvSink,
+  ) {
+    return withTenantTransaction(this.pool, tenant, async (db) => {
+      const { runId, syncedAt } = await this.exportable(db, tenant, connectionId);
+      const rows = await db
+        .select()
+        .from(tenantSkus)
+        .where(eq(tenantSkus.syncRunId, runId))
+        .orderBy(asc(tenantSkus.skuPartNumber));
+      await recordAllowed(db, tenant, {
+        action: 'inventory.exported',
+        correlationId,
+        targetType: 'connection',
+        targetId: connectionId,
+        metadata: { export: 'licenses', syncRunId: runId, rows: rows.length },
+      });
+
+      sink.start(exportFileName('licenses', syncedAt), syncedAt);
+      await sink.write(UTF8_BOM + csvRow(LICENSE_COLUMNS));
+      for (const sku of rows) {
+        await sink.write(
+          csvRow([
+            sku.skuPartNumber,
+            sku.skuId,
+            sku.appliesTo,
+            sku.capabilityStatus,
+            sku.enabledUnits,
+            sku.warningUnits,
+            sku.suspendedUnits,
+            sku.lockedOutUnits,
+            sku.consumedUnits,
+            sku.enabledUnits - sku.consumedUnits,
+          ]),
+        );
+      }
+    });
+  }
+
+  /**
+   * The users CSV (ADR-013): one row per license a user holds, or one row with empty license columns
+   * for a user with none, with the users list's filters. Written in batches as it is read, so a large
+   * tenant never sits in memory. Audited with the filters, but never the search text, which may be a
+   * person's name.
+   */
+  exportUsers(
+    tenant: TrustedTenantContext,
+    connectionId: string,
+    filters: UserFilters,
+    correlationId: string,
+    sink: CsvSink,
+  ) {
+    return withTenantTransaction(this.pool, tenant, async (db) => {
+      const { runId, syncedAt } = await this.exportable(db, tenant, connectionId);
+      const [counted] = await db
+        .select({ users: sql<number>`count(*)::int` })
+        .from(providerUsers)
+        .where(this.userConditions(runId, filters));
+      await recordAllowed(db, tenant, {
+        action: 'inventory.exported',
+        correlationId,
+        targetType: 'connection',
+        targetId: connectionId,
+        metadata: {
+          export: 'users',
+          syncRunId: runId,
+          users: counted?.users ?? 0,
+          filterSkuId: filters.skuId ?? null,
+          filterAccount: filters.account ?? null,
+          filterLicensed: filters.licensed ?? null,
+          filterSource: filters.source ?? null,
+          searched: Boolean(filters.q),
+        },
+      });
+
+      sink.start(exportFileName('users', syncedAt), syncedAt);
+      await sink.write(UTF8_BOM + csvRow(USER_COLUMNS));
+      let after: { sortName: string; objectId: string } | undefined;
+      for (;;) {
+        const page = await this.usersPage(db, runId, filters, after, EXPORT_BATCH);
+        let chunk = '';
+        for (const user of page.users) {
+          const status =
+            user.accountEnabled === null ? null : user.accountEnabled ? 'Enabled' : 'Disabled';
+          const identity = [user.userPrincipalName, user.displayName, status, user.objectId];
+          if (user.licenses.length === 0) {
+            chunk += csvRow([...identity, null, null, null, null, null, null, null]);
+          }
+          for (const license of user.licenses) {
+            chunk += csvRow([
+              ...identity,
+              license.skuPartNumber,
+              license.skuId,
+              license.source === 'GROUP' ? 'Group' : 'Direct',
+              license.groupId,
+              license.state,
+              license.errorCode,
+              license.disabledPlanCount,
+            ]);
+          }
+        }
+        if (chunk) await sink.write(chunk);
+        if (!page.hasMore || !page.last) break;
+        after = page.last;
+      }
+    });
+  }
+
+  /** The current snapshot to export, or a 409 when there's nothing to export. */
+  private async exportable(db: ContextDb, tenant: TrustedTenantContext, connectionId: string) {
+    const connection = await this.connection(db, tenant, connectionId);
+    const [pointer] = await db
+      .select({ runId: providerConnections.currentSyncRunId })
+      .from(providerConnections)
+      .where(eq(providerConnections.id, connectionId));
+    if (!pointer?.runId || !connection.lastSyncedAt) {
+      throw new ApiError(
+        409,
+        'NO_DATA',
+        'There is nothing to export yet: no sync has completed, or this data was deleted.',
+      );
+    }
+    return { runId: pointer.runId, syncedAt: connection.lastSyncedAt };
+  }
+
+  /** The users list's filters, shared by the list, its count and its export. */
+  private userConditions(runId: string, filters: UserFilters) {
+    const skuId = filters.skuId?.toLowerCase();
+    // Matched as plain text: the user's %, _ and \ are not patterns.
+    const search = filters.q
+      ? `%${filters.q.toLowerCase().replace(/[\\%_]/g, '\\$&')}%`
+      : undefined;
+    return and(
+      eq(providerUsers.syncRunId, runId),
+      skuId || filters.source
+        ? sql`EXISTS (SELECT 1 FROM ${licenseAssignments} a
+              WHERE a.sync_run_id = ${runId} AND a.user_object_id = ${providerUsers.objectId}
+                ${skuId ? sql`AND a.sku_id = ${skuId}::uuid` : sql``}
+                ${
+                  filters.source === 'GROUP'
+                    ? sql`AND a.assigned_by_group IS NOT NULL`
+                    : filters.source === 'DIRECT'
+                      ? sql`AND a.assigned_by_group IS NULL`
+                      : sql``
+                })`
+        : undefined,
+      filters.licensed
+        ? sql`${filters.licensed === 'no' ? sql`NOT ` : sql``}EXISTS (
+              SELECT 1 FROM ${licenseAssignments} a
+              WHERE a.sync_run_id = ${runId} AND a.user_object_id = ${providerUsers.objectId})`
+        : undefined,
+      filters.account ? eq(providerUsers.accountEnabled, filters.account === 'enabled') : undefined,
+      search
+        ? sql`(${providerUsers.sortName} LIKE ${search}
+              OR lower(${providerUsers.userPrincipalName}) LIKE ${search})`
+        : undefined,
+    );
+  }
+
+  /** One page of filtered users, by name, each with all their licenses. */
+  private async usersPage(
+    db: ContextDb,
+    runId: string,
+    filters: UserFilters,
+    after: { sortName: string; objectId: string } | undefined,
+    limit: number,
+  ) {
+    const rows = await db
+      .select({
+        objectId: providerUsers.objectId,
+        userPrincipalName: providerUsers.userPrincipalName,
+        displayName: providerUsers.displayName,
+        accountEnabled: providerUsers.accountEnabled,
+        sortName: sql<string>`${providerUsers.sortName}`,
+      })
+      .from(providerUsers)
+      .where(
+        and(
+          this.userConditions(runId, filters),
+          after
+            ? sql`(${providerUsers.sortName}, ${providerUsers.objectId}) > (${after.sortName}, ${after.objectId}::uuid)`
+            : undefined,
+        ),
+      )
+      .orderBy(asc(providerUsers.sortName), asc(providerUsers.objectId))
+      .limit(limit + 1);
+    const page = rows.slice(0, limit);
+
+    const assignments = page.length
+      ? await db
+          .select({
+            userObjectId: licenseAssignments.userObjectId,
+            skuId: licenseAssignments.skuId,
+            skuPartNumber: tenantSkus.skuPartNumber,
+            groupId: licenseAssignments.assignedByGroup,
+            state: licenseAssignments.state,
+            errorCode: licenseAssignments.errorCode,
+            disabledPlanCount: sql<number>`cardinality(${licenseAssignments.disabledPlans})`,
+          })
+          .from(licenseAssignments)
+          .leftJoin(
+            tenantSkus,
+            and(
+              eq(tenantSkus.syncRunId, licenseAssignments.syncRunId),
+              eq(tenantSkus.skuId, licenseAssignments.skuId),
+            ),
+          )
+          .where(
+            and(
+              eq(licenseAssignments.syncRunId, runId),
+              inArray(
+                licenseAssignments.userObjectId,
+                page.map((user) => user.objectId),
+              ),
+            ),
+          )
+          .orderBy(
+            asc(tenantSkus.skuPartNumber),
+            asc(licenseAssignments.skuId),
+            sql`${licenseAssignments.assignedByGroup} NULLS FIRST`,
+          )
+      : [];
+    const byUser = new Map<string, typeof assignments>();
+    for (const a of assignments) {
+      const list = byUser.get(a.userObjectId) ?? [];
+      list.push(a);
+      byUser.set(a.userObjectId, list);
+    }
+
+    const last = page.at(-1);
+    return {
+      users: page.map((user) => ({
+        objectId: user.objectId,
+        userPrincipalName: user.userPrincipalName,
+        displayName: user.displayName,
+        accountEnabled: user.accountEnabled,
+        licenses: (byUser.get(user.objectId) ?? []).map((a) => ({
+          skuId: a.skuId,
+          skuPartNumber: a.skuPartNumber,
+          source: a.groupId ? ('GROUP' as const) : ('DIRECT' as const),
+          groupId: a.groupId,
+          state: a.state,
+          errorCode: a.errorCode,
+          disabledPlanCount: Number(a.disabledPlanCount),
+        })),
+      })),
+      hasMore: rows.length > limit,
+      last: last ? { sortName: last.sortName, objectId: last.objectId } : undefined,
+    };
   }
 
   /** Totals for the dashboard (UNY-019), from the last complete snapshot only. */

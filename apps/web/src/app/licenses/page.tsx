@@ -11,7 +11,17 @@ import {
   type LicenseInventory,
 } from '@/lib/api';
 
-export default async function LicensesPage() {
+const EXPORT_PROBLEMS: Record<string, string> = {
+  'no-data': 'There is nothing to download yet: no sync has completed, or the data was deleted.',
+  failed: 'The download couldn’t be prepared. Try again shortly.',
+};
+
+export default async function LicensesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ export?: string }>;
+}) {
+  const exportProblem = EXPORT_PROBLEMS[(await searchParams).export ?? ''];
   const session = await loadSession();
   if (session.kind === 'unauthenticated') redirect('/sign-in');
   if (session.kind !== 'ok') {
@@ -62,6 +72,19 @@ export default async function LicensesPage() {
             syncedAt={inventory.data.syncedAt}
             noun="licenses"
           />
+          {exportProblem ? (
+            <Notice title="The download didn’t start" tone="warning">
+              {exportProblem}
+            </Notice>
+          ) : null}
+          {inventory.data.syncedAt && inventory.data.data.length > 0 ? (
+            <p>
+              {/* A plain link: a download must not be prefetched. */}
+              <a href="/licenses/export" download>
+                Download licenses as CSV
+              </a>
+            </p>
+          ) : null}
 
           {inactive && !inventory.data.syncedAt ? null : !inventory.data.syncedAt ? (
             <Notice title="The first sync hasn’t finished yet">

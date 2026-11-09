@@ -33,8 +33,10 @@ export interface RouteContract {
   query?: z.ZodType;
   body?: z.ZodType;
   bodyRequired?: boolean;
-  /** Null for a response with no body. */
+  /** Null for a response with no body, or for a `produces` route, whose body isn't JSON. */
   response: z.ZodType | null;
+  /** A file download streamed by the handler, such as a CSV export. Its body isn't checked. */
+  produces?: 'text/csv';
   errors?: readonly ExtraError[];
   /** Exists only when the API runs with local development sign-in. */
   devOnly?: boolean;

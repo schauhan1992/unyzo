@@ -69,12 +69,17 @@ function operation(route: RouteContract): JsonSchema {
   }
 
   const responses: Record<string, JsonSchema> = {
-    [route.status]: route.response
+    [route.status]: route.produces
       ? {
-          description: 'Success',
-          content: { 'application/json': { schema: toSchema(route.response, 'output') } },
+          description: 'A file download',
+          content: { [route.produces]: { schema: { type: 'string' } } },
         }
-      : { description: 'Success, with no body' },
+      : route.response
+        ? {
+            description: 'Success',
+            content: { 'application/json': { schema: toSchema(route.response, 'output') } },
+          }
+        : { description: 'Success, with no body' },
   };
   const errors = new Map<number, string[]>();
   const add = (status: number, description: string) =>
