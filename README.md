@@ -4,7 +4,8 @@ Microsoft 365 license visibility, optimization and migration orchestration for b
 service providers.
 
 **Status: Phase 0, in progress.** This covers organizations, members, tenant isolation, authorization,
-audit basics and Microsoft Entra sign-in. Nothing reads Microsoft 365 data yet. See
+audit basics, Microsoft Entra sign-in, feature flags and the outbox. Nothing reads Microsoft 365 data
+yet. See
 [Known gaps](#known-gaps).
 
 ## Requirements
@@ -58,6 +59,15 @@ pnpm dev:api
 pnpm dev:web
 ```
 
+The outbox worker is optional locally, because nothing emits events yet:
+
+```bash
+pnpm dev:workers
+```
+
+If your `.env` predates the worker, copy `UNYZO_WORKER_DB_PASSWORD` and `DATABASE_WORKER_URL` from
+`.env.example`, then run `pnpm db:bootstrap` again to create the worker role.
+
 | Demo user | Shows                                                                                                                          |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | Asha      | Owner of Acme: full organization view                                                                                          |
@@ -96,11 +106,13 @@ Migrations are hand-written SQL in `database/migrations`, numbered and forward-o
 ```text
 apps/api              NestJS API
 apps/web              Next.js web app
+apps/workers          Outbox worker
 packages/authorization  Permission registry and role policies
 packages/tenancy        Transaction-local tenant context
 packages/auth           Microsoft Entra sign-in and local development tokens
 packages/auditing       Audit event writers
 packages/feature-flags  Flag list and evaluation
+packages/outbox         Transactional outbox and dispatcher
 database              SQL migrations, seeds and typed schema
 tests                 Unit, integration and security tests
 docs/adr              Architecture decisions
@@ -117,7 +129,8 @@ The following are not built yet:
   [setup runbook](docs/runbooks/entra-sign-in-setup.md) pass. Idle timeouts and a session list are also
   missing.
 - **Infrastructure:** Azure Key Vault (UNY-007), Terraform, and telemetry.
-- **Reliability:** the outbox (UNY-008), idempotency keys on organization creation, and rate limiting.
+- **Reliability:** idempotency keys on organization creation, and rate limiting. The outbox works but
+  has no event types yet, no view or alert for dead events, and no worker health check.
 - **Product controls:** invitations and registration. Feature flags work, but the platform audit log has no screen yet, and only `public_enrollment` gates anything today.
 - **API contract:** OpenAPI generation and its drift check (PRD 11.2).
 - **Partner access:** grants exist as data, but they are never evaluated, so partners are always
