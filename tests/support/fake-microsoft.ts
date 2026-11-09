@@ -92,7 +92,7 @@ export class FakeMicrosoft {
   }
 
   /** The report's refresh date, as Microsoft writes it in every row. */
-  reportRefreshDate = '2026-11-08';
+  reportRefreshDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
   /** Replaces the report's download address, to test where Unyzo will follow it. */
   reportLocation: string | null = null;
   /** The status the download host answers with. */

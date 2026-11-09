@@ -405,3 +405,36 @@ nav[aria-label='Main'] a {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.evidence {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 8px 0;
+}
+
+.evidence div {
+  display: contents;
+}
+
+.evidence dt {
+  color: var(--muted);
+}
+
+.evidence dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.recommendation-list > li {
+  margin-bottom: 12px;
+}
+
+.recommendation-list h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+nav[aria-label='Rules'] a[aria-current='page'] {
+  font-weight: 600;
+}

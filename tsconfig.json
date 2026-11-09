@@ -9,6 +9,7 @@
     { "path": "packages/feature-flags" },
     { "path": "packages/microsoft-graph" },
     { "path": "packages/inventory" },
+    { "path": "packages/optimization" },
     { "path": "packages/contracts" },
     { "path": "packages/outbox" },
     { "path": "apps/workers" },
