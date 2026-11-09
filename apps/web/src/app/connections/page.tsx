@@ -41,11 +41,11 @@ const ERRORS: Record<string, { title: string; body: string }> = {
   },
   CONSENT_NOT_GRANTED: {
     title: 'Microsoft didn’t confirm access',
-    body: 'A Microsoft 365 administrator must approve Unyzo’s read-only access. Ask them to try connecting.',
+    body: 'A Microsoft 365 administrator must approve Unyzo’s read-only access. If an administrator approved it just now, Microsoft can take a few minutes to apply it: try again shortly.',
   },
   MISSING_PERMISSIONS: {
     title: 'Some permissions were not approved',
-    body: 'Unyzo needs both read-only permissions it requested. Ask your administrator to approve them, then reconnect.',
+    body: 'Unyzo needs both read-only permissions it requested. If they were approved just now, Microsoft can take a few minutes to apply them: try again shortly. Otherwise, ask your administrator to approve them, then reconnect.',
   },
   MICROSOFT_UNAVAILABLE: {
     title: 'Microsoft 365 couldn’t be reached',

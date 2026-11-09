@@ -150,6 +150,13 @@ export class GraphClient {
         continue;
       }
       if (response.status === 401) throw new MicrosoftError('not_consented');
+      if (response.status === 403 && !refreshedToken) {
+        // A token issued just before an admin approved a permission doesn't carry it, and Microsoft
+        // can take minutes to catch up. Without this, a cached token would keep failing for an hour.
+        this.tokens.delete(tenantId);
+        refreshedToken = true;
+        continue;
+      }
       if (response.status === 403) throw new MicrosoftError('forbidden');
 
       const retryable = response.status === 429 || response.status >= 500;
