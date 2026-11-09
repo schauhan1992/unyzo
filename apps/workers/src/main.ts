@@ -1,11 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { InventorySyncEngine } from '@unyzo/inventory';
+import { GraphClient } from '@unyzo/microsoft-graph';
 import { OutboxDispatcher } from '@unyzo/outbox';
 import { assertRlsEnforceable } from '@unyzo/tenancy';
 import pg from 'pg';
 import { handlers } from './handlers.js';
 
 const IDLE_POLL_MS = 1_000;
-const PURGE_EVERY_MS = 60 * 60_000;
+const HOUSEKEEPING_EVERY_MS = 60 * 60_000;
+const SCHEDULE_EVERY_MS = 5 * 60_000;
 const KEEP_DELIVERED_MS = 7 * 24 * 60 * 60_000;
 
 function log(level: 'info' | 'error', message: string, fields: Record<string, unknown> = {}) {
@@ -24,6 +27,19 @@ await assertRlsEnforceable(workerPool);
 await assertRlsEnforceable(appPool);
 
 const dispatcher = new OutboxDispatcher({ workerPool, appPool, handlers });
+
+// Syncing needs the inventory app (ADR-009). Without it, sync runs simply wait in the queue.
+const clientId = process.env['MICROSOFT_INVENTORY_CLIENT_ID'];
+const clientSecret = process.env['MICROSOFT_INVENTORY_CLIENT_SECRET'];
+const sync =
+  clientId && clientSecret
+    ? new InventorySyncEngine({
+        workerPool,
+        appPool,
+        graph: new GraphClient((url, init) => fetch(url, init), { clientId, clientSecret }),
+      })
+    : null;
+
 const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
@@ -32,23 +48,40 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   });
 }
 
-log('info', 'Outbox worker started', { handlers: Object.keys(handlers) });
-let lastPurge = 0;
+log('info', 'Worker started', {
+  handlers: Object.keys(handlers),
+  inventorySync: sync ? 'enabled' : 'disabled: inventory app not configured',
+});
+let lastHousekeeping = 0;
+let lastSchedule = 0;
 while (!stop.signal.aborted) {
   try {
-    if (Date.now() - lastPurge > PURGE_EVERY_MS) {
-      const purged = await dispatcher.purgeDelivered(KEEP_DELIVERED_MS);
-      lastPurge = Date.now();
-      if (purged > 0) log('info', 'Purged delivered events', { purged });
+    if (Date.now() - lastHousekeeping > HOUSEKEEPING_EVERY_MS) {
+      const purgedEvents = await dispatcher.purgeDelivered(KEEP_DELIVERED_MS);
+      const purgedRuns = sync ? await sync.purge() : 0;
+      lastHousekeeping = Date.now();
+      if (purgedEvents + purgedRuns > 0)
+        log('info', 'Purged old records', { purgedEvents, purgedRuns });
     }
-    const { claimed, outcomes } = await dispatcher.dispatchOnce();
-    if (claimed > 0) log('info', 'Processed outbox batch', { claimed, outcomes });
-    if (claimed === 0) await sleep(IDLE_POLL_MS, undefined, { signal: stop.signal });
+    if (sync && Date.now() - lastSchedule > SCHEDULE_EVERY_MS) {
+      const queued = await sync.scheduleDue();
+      lastSchedule = Date.now();
+      if (queued > 0) log('info', 'Queued scheduled syncs', { queued });
+    }
+
+    const outbox = await dispatcher.dispatchOnce();
+    if (outbox.claimed > 0) log('info', 'Processed outbox batch', outbox);
+    const syncs = sync ? await sync.runOnce() : { claimed: 0, outcomes: [] };
+    if (syncs.claimed > 0) log('info', 'Processed sync runs', syncs);
+
+    if (outbox.claimed === 0 && syncs.claimed === 0) {
+      await sleep(IDLE_POLL_MS, undefined, { signal: stop.signal });
+    }
   } catch (error) {
     if (stop.signal.aborted) break;
-    log('error', 'Outbox batch failed', { error: error instanceof Error ? error.name : 'Unknown' });
+    log('error', 'Worker batch failed', { error: error instanceof Error ? error.name : 'Unknown' });
     await sleep(IDLE_POLL_MS * 5, undefined, { signal: stop.signal }).catch(() => undefined);
   }
 }
 await Promise.all([workerPool.end(), appPool.end()]);
-log('info', 'Outbox worker stopped');
+log('info', 'Worker stopped');

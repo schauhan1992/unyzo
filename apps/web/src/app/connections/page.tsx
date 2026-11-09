@@ -1,7 +1,8 @@
 import { redirect } from 'next/navigation';
 import { AppShell } from '@/components/app-shell';
 import { FailureNotice, Notice } from '@/components/states';
-import { startMicrosoftConnection } from '@/lib/connection-actions';
+import { requestSync, startMicrosoftConnection } from '@/lib/connection-actions';
+import { SYNC_ERRORS } from '@/lib/sync-errors';
 import { apiRequest, loadSession, type Connection, type CurrentOrganization } from '@/lib/api';
 
 const ERRORS: Record<string, { title: string; body: string }> = {
@@ -88,6 +89,8 @@ export default async function ConnectionsPage({
     organization.data.permissions.includes('connection.authorize') &&
     organization.data.features.includes('microsoft_connect');
   const failure = error ? (ERRORS[error] ?? null) : null;
+  const canSync =
+    organization.kind === 'ok' && organization.data.permissions.includes('connection.authorize');
 
   return (
     <AppShell me={me} organizationId={organizationId}>
@@ -98,7 +101,13 @@ export default async function ConnectionsPage({
       </p>
       {result === 'connected' ? (
         <Notice title="Microsoft 365 is connected">
-          Access was verified. License inventory will appear once syncing is available.
+          Access was verified, and the first sync has started. Licenses usually appear within a
+          minute.
+        </Notice>
+      ) : null}
+      {result === 'sync-queued' ? (
+        <Notice title="Sync requested">
+          It runs in the background. Refresh in a minute to see the result.
         </Notice>
       ) : null}
       {error ? (
@@ -124,8 +133,11 @@ export default async function ConnectionsPage({
                 <tr>
                   <th scope="col">Tenant ID</th>
                   <th scope="col">Status</th>
-                  <th scope="col">Connected</th>
-                  <th scope="col">Last verified</th>
+                  <th scope="col">Last synced</th>
+                  <th scope="col">Sync problem</th>
+                  <th scope="col">
+                    <span className="visually-hidden">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -133,8 +145,23 @@ export default async function ConnectionsPage({
                   <tr key={connection.id}>
                     <td className="mono">{connection.tenantId}</td>
                     <td>{STATUS_LABELS[connection.status]}</td>
-                    <td>{formatDate(connection.connectedAt)}</td>
-                    <td>{formatDate(connection.lastVerifiedAt)}</td>
+                    <td>
+                      {connection.lastSyncedAt ? formatDate(connection.lastSyncedAt) : 'Not yet'}
+                    </td>
+                    <td>
+                      {connection.lastSyncError
+                        ? (SYNC_ERRORS[connection.lastSyncError] ?? 'The last sync failed')
+                        : 'None'}
+                    </td>
+                    <td>
+                      {canSync &&
+                      (connection.status === 'ACTIVE' || connection.status === 'DEGRADED') ? (
+                        <form action={requestSync}>
+                          <input type="hidden" name="connectionId" value={connection.id} />
+                          <button type="submit">Sync now</button>
+                        </form>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>

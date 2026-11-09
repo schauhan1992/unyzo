@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { recordAllowed, recordDenied } from '@unyzo/auditing';
+import { queueSync } from '@unyzo/inventory';
 import { providerConnections } from '@unyzo/database';
 import {
   buildAdminConsentUrl,
@@ -28,6 +29,8 @@ const connectionColumns = {
   status: providerConnections.status,
   connectedAt: providerConnections.connectedAt,
   lastVerifiedAt: providerConnections.lastVerifiedAt,
+  lastSyncedAt: providerConnections.lastSyncedAt,
+  lastSyncError: providerConnections.lastSyncError,
 };
 
 function isOneLivePerTenantViolation(error: unknown): boolean {
@@ -200,7 +203,7 @@ export class ConnectionsService {
   }
 
   private save(tenant: TrustedTenantContext, tenantId: string, correlationId: string) {
-    return withTenantTransaction(this.pool, tenant, async (db) => {
+    return withTenantTransaction(this.pool, tenant, async (db, client) => {
       const [existing] = await db
         .select({ id: providerConnections.id })
         .from(providerConnections)
@@ -238,6 +241,13 @@ export class ConnectionsService {
           .returning(connectionColumns);
       }
       if (!saved) throw new Error('Connection was not saved');
+      // The first inventory sync commits with the connection itself (ADR-010).
+      await queueSync(client, {
+        organizationId: tenant.organizationId,
+        connectionId: saved.id,
+        trigger: 'CONNECTED',
+        userId: tenant.userId,
+      });
       await recordAllowed(db, tenant, {
         action: 'connection.connected',
         correlationId,

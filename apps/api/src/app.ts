@@ -30,6 +30,8 @@ import { SessionsService } from './modules/sessions.service.js';
 import { API_CONFIG, AUTH_PROVIDER, ENTRA_FETCH, MICROSOFT_GRAPH, PG_POOL } from './tokens.js';
 import { ConnectionsController } from './modules/connections.controller.js';
 import { ConnectionsService } from './modules/connections.service.js';
+import { InventoryController } from './modules/inventory.controller.js';
+import { InventoryService } from './modules/inventory.service.js';
 import { GraphClient, type GraphClientOptions } from '@unyzo/microsoft-graph';
 
 export interface AppOverrides {
@@ -48,6 +50,7 @@ class PoolLifecycle implements OnModuleDestroy {
 }
 
 const SHARED_CONTROLLERS = [
+  InventoryController,
   ConnectionsController,
   HealthController,
   AuthController,
@@ -105,6 +108,7 @@ class AppModule {
         OrganizationsService,
         FeatureFlagsService,
         ConnectionsService,
+        InventoryService,
         {
           provide: MICROSOFT_GRAPH,
           inject: [ENTRA_FETCH],

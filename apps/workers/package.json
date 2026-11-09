@@ -8,6 +8,8 @@
     "start": "node --env-file-if-exists=../../.env dist/main.js"
   },
   "dependencies": {
+    "@unyzo/inventory": "workspace:*",
+    "@unyzo/microsoft-graph": "workspace:*",
     "@unyzo/outbox": "workspace:*",
     "@unyzo/tenancy": "workspace:*",
     "pg": "^8.23.1"

@@ -197,4 +197,44 @@ export const providerConnections = pgTable('provider_connections', {
   connectedAt: timestamptz('connected_at').notNull().defaultNow(),
   lastVerifiedAt: timestamptz('last_verified_at').notNull().defaultNow(),
   updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+  lastSyncedAt: timestamptz('last_synced_at'),
+  currentSyncRunId: uuid('current_sync_run_id'),
+  lastSyncError: text('last_sync_error'),
+});
+
+export const SYNC_RUN_STATUSES = ['QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'CANCELLED'] as const;
+export type SyncRunStatus = (typeof SYNC_RUN_STATUSES)[number];
+
+export const syncRuns = pgTable('sync_runs', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  trigger: text('trigger').notNull().$type<'CONNECTED' | 'MANUAL' | 'SCHEDULED'>(),
+  status: text('status').notNull().default('QUEUED').$type<SyncRunStatus>(),
+  requestedByUserId: uuid('requested_by_user_id'),
+  attempts: integer('attempts').notNull().default(0),
+  availableAt: timestamptz('available_at').notNull().defaultNow(),
+  lockedUntil: timestamptz('locked_until'),
+  claimToken: uuid('claim_token'),
+  errorCode: text('error_code'),
+  skuCount: integer('sku_count'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  startedAt: timestamptz('started_at'),
+  finishedAt: timestamptz('finished_at'),
+});
+
+export const tenantSkus = pgTable('tenant_skus', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  syncRunId: uuid('sync_run_id').notNull(),
+  skuId: uuid('sku_id').notNull(),
+  skuPartNumber: text('sku_part_number').notNull(),
+  appliesTo: text('applies_to').notNull(),
+  capabilityStatus: text('capability_status').notNull(),
+  enabledUnits: integer('enabled_units').notNull(),
+  warningUnits: integer('warning_units').notNull(),
+  suspendedUnits: integer('suspended_units').notNull(),
+  lockedOutUnits: integer('locked_out_units').notNull(),
+  consumedUnits: integer('consumed_units').notNull(),
 });

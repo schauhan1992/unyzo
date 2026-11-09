@@ -103,6 +103,8 @@ export interface Connection {
   status: 'ACTIVE' | 'DEGRADED' | 'REVOKED' | 'DISCONNECTED';
   connectedAt: string;
   lastVerifiedAt: string;
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
 }
 
 export interface Me {
@@ -169,4 +171,25 @@ export async function loadSession(): Promise<ApiResult<{ me: Me; organizationId:
     kind: 'ok',
     data: { me: me.data, organizationId: (match ?? memberships[0])?.organizationId ?? null },
   };
+}
+
+export interface License {
+  skuId: string;
+  skuPartNumber: string;
+  appliesTo: string;
+  capabilityStatus: string;
+  enabled: number;
+  warning: number;
+  suspended: number;
+  lockedOut: number;
+  assigned: number;
+  available: number;
+}
+
+export interface LicenseInventory {
+  connectionId: string;
+  connectionStatus: Connection['status'];
+  syncedAt: string | null;
+  lastSyncError: string | null;
+  data: License[];
 }

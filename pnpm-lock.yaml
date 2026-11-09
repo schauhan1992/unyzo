@@ -223,6 +223,9 @@ importers:
       '@unyzo/feature-flags':
         specifier: workspace:*
         version: link:../../packages/feature-flags
+      '@unyzo/inventory':
+        specifier: workspace:*
+        version: link:../../packages/inventory
       '@unyzo/microsoft-graph':
         specifier: workspace:*
         version: link:../../packages/microsoft-graph
@@ -285,6 +288,12 @@ importers:
 
   apps/workers:
     dependencies:
+      '@unyzo/inventory':
+        specifier: workspace:*
+        version: link:../../packages/inventory
+      '@unyzo/microsoft-graph':
+        specifier: workspace:*
+        version: link:../../packages/microsoft-graph
       '@unyzo/outbox':
         specifier: workspace:*
         version: link:../../packages/outbox
@@ -363,6 +372,28 @@ importers:
 
   packages/feature-flags: {}
 
+  packages/inventory:
+    dependencies:
+      '@unyzo/database':
+        specifier: workspace:*
+        version: link:../../database
+      '@unyzo/microsoft-graph':
+        specifier: workspace:*
+        version: link:../microsoft-graph
+      '@unyzo/tenancy':
+        specifier: workspace:*
+        version: link:../tenancy
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+
   packages/microsoft-graph: {}
 
   packages/outbox:
@@ -432,6 +463,9 @@ importers:
       '@unyzo/feature-flags':
         specifier: workspace:*
         version: link:../packages/feature-flags
+      '@unyzo/inventory':
+        specifier: workspace:*
+        version: link:../packages/inventory
       '@unyzo/microsoft-graph':
         specifier: workspace:*
         version: link:../packages/microsoft-graph

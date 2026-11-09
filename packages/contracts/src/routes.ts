@@ -53,7 +53,37 @@ const connection = z.strictObject({
   status: z.enum(['ACTIVE', 'DEGRADED', 'REVOKED', 'DISCONNECTED']),
   connectedAt: timestamp,
   lastVerifiedAt: timestamp,
+  lastSyncedAt: timestamp.nullable(),
+  lastSyncError: z.string().nullable(),
 });
+
+const syncRun = z.strictObject({
+  id: z.uuid(),
+  trigger: z.enum(['CONNECTED', 'MANUAL', 'SCHEDULED']),
+  status: z.enum(['QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'CANCELLED']),
+  attempts: z.number().int().min(0),
+  errorCode: z.string().nullable(),
+  skuCount: z.number().int().min(0).nullable(),
+  createdAt: timestamp,
+  startedAt: timestamp.nullable(),
+  finishedAt: timestamp.nullable(),
+});
+
+const license = z.strictObject({
+  skuId: z.uuid(),
+  skuPartNumber: z.string(),
+  appliesTo: z.string(),
+  capabilityStatus: z.string(),
+  enabled: z.number().int().min(0),
+  warning: z.number().int().min(0),
+  suspended: z.number().int().min(0),
+  lockedOut: z.number().int().min(0),
+  assigned: z.number().int().min(0),
+  // Negative when more licenses are assigned than are active (ADR-010).
+  available: z.number().int(),
+});
+
+const connectionId = { connectionId: z.uuid() };
 
 export const routes = {
   health: defineRoute({
@@ -402,6 +432,59 @@ export const routes = {
       { status: 502, description: 'MICROSOFT_UNAVAILABLE' },
       { status: 503, description: 'MICROSOFT_NOT_CONFIGURED' },
     ],
+  }),
+
+  requestSync: defineRoute({
+    id: 'requestSync',
+    method: 'POST',
+    path: '/v1/connections/{connectionId}/sync-runs',
+    summary: 'Queue an inventory sync, or return the one already queued or running',
+    tag: 'Connections',
+    access: { kind: 'permission', permission: 'connection.authorize' },
+    status: 200,
+    params: connectionId,
+    body: z.strictObject({}).optional(),
+    response: syncRun,
+    errors: [
+      { status: 404, description: 'No such connection in this organization' },
+      { status: 409, description: 'CONNECTION_INACTIVE: revoked or disconnected' },
+    ],
+  }),
+
+  connectionStatus: defineRoute({
+    id: 'getConnectionStatus',
+    method: 'GET',
+    path: '/v1/connections/{connectionId}/status',
+    summary: 'Connection health, the sync in progress, and the last finished sync',
+    tag: 'Connections',
+    access: { kind: 'permission', permission: 'connection.read' },
+    status: 200,
+    params: connectionId,
+    response: z.strictObject({
+      connection,
+      activeRun: syncRun.nullable(),
+      lastFinishedRun: syncRun.nullable(),
+    }),
+    errors: [{ status: 404, description: 'No such connection in this organization' }],
+  }),
+
+  listLicenses: defineRoute({
+    id: 'listLicenses',
+    method: 'GET',
+    path: '/v1/connections/{connectionId}/licenses',
+    summary: 'Licenses from the last complete sync, with its timestamp',
+    tag: 'Licenses',
+    access: { kind: 'permission', permission: 'license.read' },
+    status: 200,
+    params: connectionId,
+    response: z.strictObject({
+      connectionId: z.uuid(),
+      connectionStatus: connection.shape.status,
+      syncedAt: timestamp.nullable(),
+      lastSyncError: z.string().nullable(),
+      data: z.array(license),
+    }),
+    errors: [{ status: 404, description: 'No such connection in this organization' }],
   }),
 } as const;
 

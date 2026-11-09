@@ -14,6 +14,7 @@
     "@unyzo/contracts": "workspace:*",
     "@unyzo/database": "workspace:*",
     "@unyzo/feature-flags": "workspace:*",
+    "@unyzo/inventory": "workspace:*",
     "@unyzo/microsoft-graph": "workspace:*",
     "@unyzo/outbox": "workspace:*",
     "@unyzo/tenancy": "workspace:*",
