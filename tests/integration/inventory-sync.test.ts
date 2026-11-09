@@ -1408,3 +1408,145 @@ describe('user search and filters', () => {
     expect([...names(first), ...names(second)]).toEqual(['Ann Diaz', 'Bob Lee', 'Dee Park']);
   });
 });
+
+// CSV export (ADR-013).
+
+const download = (setup: Setup, kind: 'licenses' | 'users', query = '') =>
+  api()
+    .get(`/v1/connections/${setup.connectionId}/exports/${kind}${query}`)
+    .set(headers(setup))
+    .buffer(true)
+    .parse((response, done) => {
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => (text += chunk));
+      response.on('end', () => done(null, text));
+    });
+
+/** The file's lines, without the byte order mark or the final line end. */
+const lines = (body: unknown) => {
+  const text = String(body);
+  expect(text.startsWith('﻿')).toBe(true);
+  return text.slice(1).replace(/\r\n$/, '').split('\r\n');
+};
+
+describe('CSV export', () => {
+  it('downloads the licenses, as a file the browser won’t cache, and audits it', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    const response = await download(setup, 'licenses').expect(200);
+    expect(response.headers['content-type']).toBe('text/csv; charset=utf-8');
+    expect(response.headers['content-disposition']).toMatch(
+      /^attachment; filename="unyzo-licenses-\d{8}-\d{4}Z\.csv"$/,
+    );
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(lines(response.body)).toEqual([
+      'Product,SKU ID,Applies to,Status,Purchased,Expiring (warning),Suspended,Locked out,Assigned,Available',
+      `SPE_E3,${E3},User,Enabled,10,0,0,0,3,7`,
+      `VISIOCLIENT,${VISIO},User,Enabled,2,0,0,0,3,-1`,
+    ]);
+    expect((await fixtures.auditEvents(setup.organizationId)).at(-1)).toMatchObject({
+      action: 'inventory.exported',
+      outcome: 'ALLOWED',
+      target_id: setup.connectionId,
+      metadata: { export: 'licenses', rows: 2 },
+    });
+  });
+
+  it('downloads users, one row per license held, and a row for users with none', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    const rows = lines((await download(setup, 'users').expect(200)).body);
+    expect(rows).toEqual([
+      'User principal name,Display name,Account,Object ID,License,SKU ID,Assigned,Group ID,State,Error,Plans turned off',
+      `ann.diaz@contoso.example,Ann Diaz,Enabled,${oid(1)},SPE_E3,${E3},Direct,,Active,,0`,
+      `ann.diaz@contoso.example,Ann Diaz,Enabled,${oid(1)},VISIOCLIENT,${VISIO},Group,${GROUP},Error,CountViolation,0`,
+      `bob.lee@contoso.example,Bob Lee,Enabled,${oid(2)},SPE_E3,${E3},Direct,,Active,,0`,
+      `bob.lee@contoso.example,Bob Lee,Enabled,${oid(2)},SPE_E3,${E3},Group,${GROUP},Active,,0`,
+      `cy.moss@contoso.example,Cy Moss,Disabled,${oid(3)},,,,,,,`,
+      `dee.park@contoso.example,Dee Park,Disabled,${oid(4)},SPE_E3,${E3},Direct,,Active,,0`,
+    ]);
+  });
+
+  it('applies the users list’s filters, and audits them without the search text', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    const disabled = lines((await download(setup, 'users', '?account=disabled').expect(200)).body);
+    expect(disabled.slice(1).map((row) => row.split(',')[1])).toEqual(['Cy Moss', 'Dee Park']);
+
+    const searched = lines((await download(setup, 'users', '?q=ann').expect(200)).body);
+    expect(searched).toHaveLength(3);
+    const event = (await fixtures.auditEvents(setup.organizationId)).at(-1);
+    expect(event).toMatchObject({
+      action: 'inventory.exported',
+      metadata: { export: 'users', users: 1, searched: true, filterAccount: null },
+    });
+    expect(JSON.stringify(event?.metadata)).not.toContain('ann');
+
+    await download(setup, 'users', '?account=maybe').expect(400);
+  });
+
+  it('stops a spreadsheet running names from the directory as formulas', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, [
+      { ...user(oid(1), 'Evil'), displayName: '=HYPERLINK("http://example.test","Click")' },
+    ]);
+    await engine().runOnce();
+    const rows = lines((await download(setup, 'users').expect(200)).body);
+    expect(rows[1]).toContain('"\'=HYPERLINK(""http://example.test"",""Click"")"');
+  });
+
+  it('streams a large tenant in batches, every user once and in order', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, generated(2_500));
+    await engine().runOnce();
+    const rows = lines((await download(setup, 'users').expect(200)).body);
+    expect(rows).toHaveLength(2_501);
+    expect(rows.slice(1).map((row) => row.split(',')[1])).toEqual(
+      Array.from({ length: 2_500 }, (_, i) => `User ${String(i + 1).padStart(5, '0')}`),
+    );
+  });
+
+  it('refuses before the first sync, outside the organization, and without license.read', async () => {
+    const setup = await connected();
+    const empty = await download(setup, 'users').expect(409);
+    expect(JSON.parse(String(empty.body)).error.code).toBe('NO_DATA');
+    await download(setup, 'licenses').expect(409);
+
+    const other = await connected();
+    await api()
+      .get(`/v1/connections/${setup.connectionId}/exports/users`)
+      .set(headers(other))
+      .expect(404);
+
+    const operator = await fixtures.user('Export operator');
+    await fixtures.member(setup.organizationId, operator.id, 'migration_operator');
+    const { token } = await app.get(SessionsService).create(operator.id, {
+      issuer: 'urn:unyzo:dev',
+      subject: operator.subject,
+    });
+    await api()
+      .get(`/v1/connections/${setup.connectionId}/exports/users`)
+      .set({ authorization: `Bearer ${token}`, 'x-organization-id': setup.organizationId })
+      .expect(403);
+    const exported = (await fixtures.auditEvents(setup.organizationId)).filter(
+      (event) => event.action === 'inventory.exported',
+    );
+    expect(exported).toEqual([]);
+  });
+
+  it('refuses once an inactive connection’s data has been deleted', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    await disconnect(setup).expect(200);
+    await download(setup, 'users').expect(200);
+    await fixtures.admin.query(
+      `UPDATE provider_connections SET inactive_since = now() - interval '31 days' WHERE id = $1`,
+      [setup.connectionId],
+    );
+    await purgeInactiveInventory(worker);
+    await download(setup, 'users').expect(409);
+  });
+});

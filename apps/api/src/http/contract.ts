@@ -72,6 +72,8 @@ export class ResponseContractInterceptor implements NestInterceptor {
   }
 
   private check(route: RouteContract, value: unknown): string | null {
+    // A file download is written by the handler itself, which returns nothing.
+    if (route.produces) return value === undefined ? null : 'expected the handler to stream';
     if (route.response === null) return value === undefined ? null : 'expected no body';
     // Compare what the client will receive: dates become strings, undefined fields disappear.
     const sent: unknown = value === undefined ? undefined : JSON.parse(JSON.stringify(value));

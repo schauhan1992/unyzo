@@ -12,44 +12,20 @@ import {
   type UserInventory,
   type UserLicense,
 } from '@/lib/api';
+import {
+  apiFilterQuery,
+  readFilters,
+  single,
+  usersHref,
+  type UserFilters as Filters,
+} from '@/lib/user-filters';
 
 const PAGE_SIZE = 50;
 
-interface Filters {
-  sku?: string | undefined;
-  q?: string | undefined;
-  account?: 'enabled' | 'disabled' | undefined;
-  licensed?: 'yes' | 'no' | undefined;
-  source?: 'DIRECT' | 'GROUP' | undefined;
-}
-
-function single(value: string | string[] | undefined): string | undefined {
-  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
-}
-
-function oneOf<T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {
-  return allowed.find((option) => option === value);
-}
-
-/** Reads the filters from the address, dropping anything the API would refuse. */
-function readFilters(params: Record<string, string | string[] | undefined>): Filters {
-  const q = single(params.q);
-  return {
-    sku: single(params.sku),
-    q: q && q.length >= 2 ? q.slice(0, 100) : undefined,
-    account: oneOf(single(params.account), ['enabled', 'disabled'] as const),
-    licensed: oneOf(single(params.licensed), ['yes', 'no'] as const),
-    source: oneOf(single(params.source), ['DIRECT', 'GROUP'] as const),
-  };
-}
-
-function usersHref(filters: Filters, cursor?: string): string {
-  const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
-  if (cursor) query.set('cursor', cursor);
-  const text = query.toString();
-  return text ? `/users?${text}` : '/users';
-}
+const EXPORT_PROBLEMS: Record<string, string> = {
+  'no-data': 'There is nothing to download yet: no sync has completed, or the data was deleted.',
+  failed: 'The download couldn’t be prepared. Try again shortly.',
+};
 
 function LicenseItem({ license }: { license: UserLicense }) {
   const name = license.skuPartNumber ?? license.skuId;
@@ -153,13 +129,10 @@ export default async function UsersPage({
   const connection =
     connections.kind === 'ok' ? primaryConnection(connections.data.data) : undefined;
 
-  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
-  if (filters.sku) query.set('skuId', filters.sku);
-  if (filters.q) query.set('q', filters.q);
-  if (filters.account) query.set('account', filters.account);
-  if (filters.licensed) query.set('licensed', filters.licensed);
-  if (filters.source) query.set('source', filters.source);
+  const query = apiFilterQuery(filters);
+  query.set('limit', String(PAGE_SIZE));
   if (cursor) query.set('cursor', cursor);
+  const exportProblem = EXPORT_PROBLEMS[single(params.export) ?? ''];
   const [inventory, licenses] = connection
     ? await Promise.all([
         apiRequest<UserInventory>(`/v1/connections/${connection.id}/users?${query.toString()}`, {
@@ -223,6 +196,18 @@ export default async function UsersPage({
                 </p>
               ) : null}
               <FilterForm filters={filters} />
+              {exportProblem ? (
+                <Notice title="The download didn’t start" tone="warning">
+                  {exportProblem}
+                </Notice>
+              ) : null}
+              <p>
+                {/* A plain link: a download must not be prefetched. */}
+                <a href={usersHref(filters, undefined, '/users/export')} download>
+                  Download {filtered || filters.sku ? 'these users' : 'all users'} as CSV
+                </a>{' '}
+                <span className="muted">· one row per license held</span>
+              </p>
 
               {inventory.data.data.length === 0 ? (
                 <Notice title="No users found">

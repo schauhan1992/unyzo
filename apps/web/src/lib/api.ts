@@ -91,6 +91,39 @@ export async function apiSend(
   }
 }
 
+/**
+ * A file download, passed on as it streams. Only the content type and file name are passed on, and
+ * the browser is told not to cache it.
+ */
+export async function apiDownload(
+  path: string,
+  organizationId: string,
+): Promise<{ kind: 'ok'; response: Response } | { kind: 'failed'; code: string | null }> {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  const headers: Record<string, string> = { 'x-organization-id': organizationId };
+  if (token) headers['authorization'] = `Bearer ${token}`;
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${apiBaseUrl()}${path}`, { headers, cache: 'no-store' });
+  } catch {
+    return { kind: 'failed', code: null };
+  }
+  if (!upstream.ok || !upstream.body) {
+    return { kind: 'failed', code: errorCodeOf(await upstream.json().catch(() => null)) };
+  }
+  return {
+    kind: 'ok',
+    response: new Response(upstream.body, {
+      status: 200,
+      headers: {
+        'content-type': upstream.headers.get('content-type') ?? 'text/csv; charset=utf-8',
+        'content-disposition': upstream.headers.get('content-disposition') ?? 'attachment',
+        'cache-control': 'no-store',
+      },
+    }),
+  };
+}
+
 export function errorCodeOf(body: unknown): string | null {
   const code = (body as { error?: { code?: unknown } } | null)?.error?.code;
   return typeof code === 'string' ? code : null;
