@@ -137,6 +137,6 @@ The following are not built yet:
   has no event types yet, no view or alert for dead events, and no worker health check.
 - **Product controls:** invitations and registration. Feature flags work, but the platform audit log has no screen yet, and only `public_enrollment` gates anything today.
 - **API contract:** the web app does not yet use generated client types, and the OpenAPI document is not checked by a full validator.
-- **Microsoft 365 connections (Phase 1, slice 1):** connecting works against a fake Microsoft only, and syncing licenses starts in slice 2.
+- **Microsoft 365 (Phase 1, slices 1–2):** connecting and license syncing work against a fake Microsoft only. Users and license assignments come in slice 3, and friendly product names are not mapped yet.
 - **Partner access:** grants exist as data, but they are never evaluated, so partners are always
   denied (UNY-031).
