@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { GRAPH_BASE, INVENTORY_PERMISSIONS, type FetchLike } from '@unyzo/microsoft-graph';
+import { GRAPH_BASE, REQUESTED_PERMISSIONS, type FetchLike } from '@unyzo/microsoft-graph';
 
 export const INVENTORY_CLIENT_ID = '22222222-2222-4222-8222-222222222222';
 export const INVENTORY_CLIENT_SECRET = 'fake-inventory-secret-for-tests';
 const TOKEN_URL = /^https:\/\/login\.microsoftonline\.com\/([0-9a-f-]{36})\/oauth2\/v2\.0\/token$/;
 
-type Permission = (typeof INVENTORY_PERMISSIONS)[number];
+type Permission = (typeof REQUESTED_PERMISSIONS)[number];
+const REPORT_HOST = 'https://reports.office.com/data/download/';
 
 interface FakeTenant {
   consented: boolean;
@@ -14,6 +15,19 @@ interface FakeTenant {
   skus: unknown[];
   /** What GET /users pages through for this tenant. */
   users: unknown[];
+  /** The Office 365 active user detail report: one row per user principal name. */
+  activity: ActivityRow[];
+  /** The tenant hides names in reports, so rows carry hashed IDs (AT-010). */
+  concealed: boolean;
+}
+
+export interface ActivityRow {
+  userPrincipalName: string;
+  exchange?: string;
+  oneDrive?: string;
+  sharePoint?: string;
+  teams?: string;
+  deleted?: boolean;
 }
 
 /**
@@ -44,13 +58,15 @@ export class FakeMicrosoft {
   /** Replaces each users nextLink before it is returned, to test untrusted links. */
   rewriteNextLink: ((link: string) => string) | null = null;
 
-  consent(tenantId: string, permissions: readonly Permission[] = INVENTORY_PERMISSIONS): void {
+  consent(tenantId: string, permissions: readonly Permission[] = REQUESTED_PERMISSIONS): void {
     const existing = this.tenants.get(tenantId);
     this.tenants.set(tenantId, {
       consented: true,
       permissions: new Set(permissions),
       skus: existing?.skus ?? [],
       users: existing?.users ?? [],
+      activity: existing?.activity ?? [],
+      concealed: existing?.concealed ?? false,
     });
   }
 
@@ -62,6 +78,21 @@ export class FakeMicrosoft {
     this.tenant(tenantId).users = users;
   }
 
+  setActivity(tenantId: string, rows: ActivityRow[], options: { concealed?: boolean } = {}): void {
+    const tenant = this.tenant(tenantId);
+    tenant.activity = rows;
+    tenant.concealed = options.concealed ?? false;
+  }
+
+  /** The report's refresh date, as Microsoft writes it in every row. */
+  reportRefreshDate = '2026-11-08';
+  /** Replaces the report's download address, to test where Unyzo will follow it. */
+  reportLocation: string | null = null;
+  /** The status the download host answers with. */
+  reportDownloadStatus = 200;
+  /** Downloads requested, with whether each carried an authorization header. */
+  readonly downloads: { url: string; authorized: boolean }[] = [];
+
   revoke(tenantId: string): void {
     const existing = this.tenants.get(tenantId);
     this.tenants.set(tenantId, {
@@ -69,6 +100,8 @@ export class FakeMicrosoft {
       permissions: new Set(),
       skus: existing?.skus ?? [],
       users: existing?.users ?? [],
+      activity: existing?.activity ?? [],
+      concealed: existing?.concealed ?? false,
     });
   }
 
@@ -82,8 +115,22 @@ export class FakeMicrosoft {
     const tokenMatch = TOKEN_URL.exec(url);
     if (tokenMatch) return this.token(tokenMatch[1] ?? '', init);
     if (url.startsWith(GRAPH_BASE)) return this.graph(url, init);
+    if (url.startsWith(REPORT_HOST)) return this.download(url, init);
     throw new Error(`Unexpected request to ${url}`);
   };
+
+  /** The pre-authenticated report download. It needs no token, and records whether one was sent. */
+  private download(url: string, init: RequestInit | undefined): Response {
+    this.downloads.push({ url, authorized: new Headers(init?.headers).has('authorization') });
+    if (this.reportDownloadStatus !== 200)
+      return new Response('', { status: this.reportDownloadStatus });
+    const tenantId = decodeURIComponent(url.slice(REPORT_HOST.length));
+    const tenant = this.tenants.get(tenantId);
+    if (!tenant) return new Response('', { status: 404 });
+    return new Response(activityCsv(tenant, this.reportRefreshDate), {
+      headers: { 'content-type': 'application/octet-stream' },
+    });
+  }
 
   private token(tenantId: string, init: RequestInit | undefined): Response {
     this.tokenRequests += 1;
@@ -129,15 +176,23 @@ export class FakeMicrosoft {
     if (!tenant?.consented)
       return Response.json({ error: { code: 'InvalidAuthenticationToken' } }, { status: 401 });
 
+    const report = path.startsWith('/reports/getOffice365ActiveUserDetail');
     const needs: Permission | null = path.startsWith('/subscribedSkus')
       ? 'LicenseAssignment.Read.All'
       : path.startsWith('/users')
         ? 'User.Read.All'
-        : null;
+        : report
+          ? 'Reports.Read.All'
+          : null;
     if (!needs) return Response.json({ error: { code: 'NotFound' } }, { status: 404 });
     const granted = this.tokenPermissions.get(authorization.replace(/^Bearer /, ''));
     if (!tenant.permissions.has(needs) || !granted?.has(needs)) {
       return Response.json({ error: { code: 'Authorization_RequestDenied' } }, { status: 403 });
+    }
+    if (report) {
+      // As documented: a redirect to a short-lived, pre-authenticated download.
+      const location = this.reportLocation ?? `${REPORT_HOST}${encodeURIComponent(tenantId ?? '')}`;
+      return new Response('', { status: 302, headers: { location, 'content-type': 'text/plain' } });
     }
     if (needs === 'LicenseAssignment.Read.All') return Response.json({ value: tenant.skus });
     return Response.json(this.usersPage(url, tenant));
@@ -156,6 +211,69 @@ export class FakeMicrosoft {
     const link = next.toString();
     return { value, '@odata.nextLink': this.rewriteNextLink ? this.rewriteNextLink(link) : link };
   }
+}
+
+const ACTIVITY_COLUMNS = [
+  'Report Refresh Date',
+  'User Principal Name',
+  'Display Name',
+  'Is Deleted',
+  'Deleted Date',
+  'Has Exchange License',
+  'Has OneDrive License',
+  'Has SharePoint License',
+  'Has Skype For Business License',
+  'Has Yammer License',
+  'Has Teams License',
+  'Exchange Last Activity Date',
+  'OneDrive Last Activity Date',
+  'SharePoint Last Activity Date',
+  'Skype For Business Last Activity Date',
+  'Yammer Last Activity Date',
+  'Teams Last Activity Date',
+  'Exchange License Assign Date',
+  'OneDrive License Assign Date',
+  'SharePoint License Assign Date',
+  'Skype For Business License Assign Date',
+  'Yammer License Assign Date',
+  'Teams License Assign Date',
+  'Assigned Products',
+];
+
+/** The report in Microsoft's documented column order, with a byte order mark as downloads have. */
+function activityCsv(tenant: FakeTenant, refreshDate: string): string {
+  const rows = tenant.activity.map((row, index) => {
+    // A tenant that conceals names gets an opaque ID in place of each name.
+    const hidden = Buffer.from(`user-${index}`).toString('hex').toUpperCase().padEnd(32, '0');
+    const upn = tenant.concealed ? hidden : row.userPrincipalName;
+    return [
+      refreshDate,
+      upn,
+      tenant.concealed ? hidden : upn.split('@')[0],
+      row.deleted ? 'True' : 'False',
+      '',
+      'True',
+      'True',
+      'True',
+      'False',
+      'False',
+      'True',
+      row.exchange ?? '',
+      row.oneDrive ?? '',
+      row.sharePoint ?? '',
+      '',
+      '',
+      row.teams ?? '',
+      '2026-01-01',
+      '2026-01-01',
+      '2026-01-01',
+      '',
+      '',
+      '2026-01-01',
+      '"Microsoft 365 E3+Microsoft Teams, Exploratory"',
+    ].join(',');
+  });
+  return `\uFEFF${[ACTIVITY_COLUMNS.join(','), ...rows].join('\r\n')}\r\n`;
 }
 
 /** A Graph user with licenses. `group` marks a license inherited from that group (AT-009). */

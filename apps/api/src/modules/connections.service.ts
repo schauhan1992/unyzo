@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { recordAllowed, recordDenied } from '@unyzo/auditing';
 import { queueSync } from '@unyzo/inventory';
-import { providerConnections } from '@unyzo/database';
+import { providerConnections, type ActivityStatus } from '@unyzo/database';
 import {
   buildAdminConsentUrl,
   GraphClient,
@@ -10,7 +10,7 @@ import {
   verifyInventoryAccess,
 } from '@unyzo/microsoft-graph';
 import { withTenantTransaction, type TrustedTenantContext } from '@unyzo/tenancy';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import type pg from 'pg';
 import type { ApiConfig } from '../config.js';
 import { ApiError } from '../http/errors.js';
@@ -43,7 +43,13 @@ export class ConnectionsService {
   async list(tenant: TrustedTenantContext) {
     const rows = await withTenantTransaction(this.pool, tenant, (db) =>
       db
-        .select(connectionColumns)
+        .select({
+          ...connectionColumns,
+          // Whether the current snapshot has activity, so the screen can say what to fix (ADR-014).
+          activityStatus: sql<ActivityStatus | null>`(
+            SELECT r.activity_status FROM sync_runs r
+            WHERE r.id = ${providerConnections.currentSyncRunId})`,
+        })
         .from(providerConnections)
         .where(eq(providerConnections.organizationId, tenant.organizationId))
         .orderBy(asc(providerConnections.connectedAt)),

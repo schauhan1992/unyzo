@@ -334,6 +334,16 @@ input:not([type='hidden']) {
   margin-top: 4px;
 }
 
+/* On a phone the menu wraps between links, never inside one such as "Audit log". */
+nav[aria-label='Main'] {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+nav[aria-label='Main'] a {
+  white-space: nowrap;
+}
+
 .pager {
   display: flex;
   gap: 16px;

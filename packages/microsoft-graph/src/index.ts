@@ -10,6 +10,15 @@ const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 /** Exactly what the inventory app requests. Nothing that can change a tenant (PRD DON'T 04). */
 export const INVENTORY_PERMISSIONS = ['LicenseAssignment.Read.All', 'User.Read.All'] as const;
 
+/**
+ * Optional: user activity from usage reports (plan D9). Without it, connecting and inventory still
+ * work, and activity is reported as missing a permission rather than guessed.
+ */
+export const ACTIVITY_PERMISSION = 'Reports.Read.All';
+
+/** Everything the inventory app registration should request. */
+export const REQUESTED_PERMISSIONS = [...INVENTORY_PERMISSIONS, ACTIVITY_PERMISSION] as const;
+
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 export interface AppCredentials {
@@ -89,6 +98,73 @@ export function pathFromNextLink(link: string, resource: string): string {
   return link.slice(GRAPH_BASE.length);
 }
 
+/** A report as large as about 250,000 users' rows. Anything bigger is refused, not read. */
+const MAX_REPORT_BYTES = 100 * 1024 * 1024;
+
+/**
+ * Where Microsoft sends report downloads: `reports.office.com` in its documentation. Confirmed in a
+ * live session before relying on any other host (ADR-014).
+ */
+const REPORT_HOSTS = ['reports.office.com'];
+
+export function isReportDownload(location: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === 'https:' &&
+    !url.username &&
+    !url.password &&
+    url.port === '' &&
+    REPORT_HOSTS.includes(url.hostname)
+  );
+}
+
+/**
+ * RFC 4180 CSV into rows of cells. Handles quoted cells with commas, quotes and line breaks, CRLF or LF
+ * line ends, and a leading byte order mark. Blank lines are skipped.
+ */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  const input = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  for (let i = 0; i < input.length; i += 1) {
+    const char = input[i];
+    if (quoted) {
+      if (char === '"' && input[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else if (char === '"') {
+        quoted = false;
+      } else {
+        cell += char;
+      }
+    } else if (char === '"' && cell === '') {
+      quoted = true;
+    } else if (char === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && input[i + 1] === '\n') i += 1;
+      row.push(cell);
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += char;
+    }
+  }
+  if (quoted) throw new MicrosoftError('invalid_response');
+  row.push(cell);
+  if (row.length > 1 || row[0] !== '') rows.push(row);
+  return rows;
+}
+
 export interface GraphClientOptions {
   maxAttempts?: number;
   maxWaitMs?: number;
@@ -126,6 +202,40 @@ export class GraphClient {
 
   /** A GET to Graph for one tenant. Retries throttling and transient failures within limits. */
   async get<T>(tenantId: string, path: string): Promise<T> {
+    const response = await this.authorized(tenantId, path, 'follow');
+    try {
+      return (await response.json()) as T;
+    } catch {
+      throw new MicrosoftError('invalid_response');
+    }
+  }
+
+  /**
+   * A usage report, as CSV text. Graph answers with a redirect to a short-lived, pre-authenticated
+   * download link. The link is followed only to Microsoft's report hosts, over https, and without
+   * Unyzo's token, which the link doesn't need and which must never reach another host.
+   */
+  async getReport(tenantId: string, path: string): Promise<string> {
+    const redirect = await this.authorized(tenantId, path, 'manual');
+    const location = redirect.status === 302 ? redirect.headers.get('location') : null;
+    if (!location || !isReportDownload(location)) throw new MicrosoftError('invalid_response');
+    const download = await this.send(location, { headers: { accept: 'text/csv' } });
+    if (!download.ok) {
+      throw new MicrosoftError(download.status >= 500 ? 'unavailable' : 'invalid_response');
+    }
+    const length = Number(download.headers.get('content-length') ?? 0);
+    if (length > MAX_REPORT_BYTES) throw new MicrosoftError('invalid_response');
+    const text = await download.text();
+    if (text.length > MAX_REPORT_BYTES) throw new MicrosoftError('invalid_response');
+    return text;
+  }
+
+  /** Sends an authorized GET, refreshing the token and retrying within limits. */
+  private async authorized(
+    tenantId: string,
+    path: string,
+    redirect: 'follow' | 'manual',
+  ): Promise<Response> {
     if (!isTenantId(tenantId)) throw new Error('Invalid tenant ID');
     if (!path.startsWith('/')) throw new Error('Graph paths must start with /');
 
@@ -134,15 +244,10 @@ export class GraphClient {
       const token = await this.token(tenantId);
       const response = await this.send(`${GRAPH_BASE}${path}`, {
         headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
+        redirect,
       });
 
-      if (response.ok) {
-        try {
-          return (await response.json()) as T;
-        } catch {
-          throw new MicrosoftError('invalid_response');
-        }
-      }
+      if (response.ok || (redirect === 'manual' && response.status === 302)) return response;
       if (response.status === 401 && !refreshedToken) {
         // The cached token may have been invalidated early. Get a fresh one, once.
         this.tokens.delete(tenantId);

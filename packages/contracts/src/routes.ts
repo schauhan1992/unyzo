@@ -98,6 +98,17 @@ const providerUser = z.strictObject({
   userPrincipalName: z.string(),
   displayName: z.string().nullable(),
   accountEnabled: z.boolean().nullable(),
+  // From Microsoft 365 usage reports (ADR-014). Null: the report didn't include this user, or no
+  // report could be read. A null date inside: listed, with no activity in that workload.
+  activity: z
+    .strictObject({
+      lastActivity: z.iso.date().nullable(),
+      exchange: z.iso.date().nullable(),
+      oneDrive: z.iso.date().nullable(),
+      sharePoint: z.iso.date().nullable(),
+      teams: z.iso.date().nullable(),
+    })
+    .nullable(),
   licenses: z.array(
     z.strictObject({
       skuId: microsoftId,
@@ -112,6 +123,17 @@ const providerUser = z.strictObject({
     }),
   ),
 });
+
+/** Whether the snapshot has activity, and if not, why not (ADR-014, PRD OPT-008). */
+const activityState = z
+  .strictObject({
+    status: z.enum(['AVAILABLE', 'CONCEALED', 'PERMISSION_MISSING', 'UNAVAILABLE']),
+    // How current the activity is: the report's own date, usually a day or two old.
+    reportDate: z.iso.date().nullable(),
+    matched: z.number().int().min(0).nullable(),
+    concealed: z.number().int().min(0).nullable(),
+  })
+  .nullable();
 
 const connectionId = { connectionId: z.uuid() };
 
@@ -438,7 +460,14 @@ export const routes = {
     tag: 'Connections',
     access: { kind: 'permission', permission: 'connection.read' },
     status: 200,
-    response: z.strictObject({ data: z.array(connection) }),
+    response: z.strictObject({
+      data: z.array(
+        connection.extend({
+          // From the current snapshot: whether usage reports could be read (ADR-014).
+          activityStatus: activityState.unwrap().shape.status.nullable(),
+        }),
+      ),
+    }),
   }),
 
   startMicrosoftConsent: defineRoute({
@@ -570,6 +599,7 @@ export const routes = {
       connectionStatus: connection.shape.status,
       syncedAt: timestamp.nullable(),
       lastSyncError: z.string().nullable(),
+      activity: activityState,
       data: z.array(providerUser),
       nextCursor: z.string().nullable(),
     }),
