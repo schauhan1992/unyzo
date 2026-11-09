@@ -140,6 +140,8 @@ export interface Connection {
   lastSyncError: string | null;
   /** When it was disconnected or its Microsoft access removed. */
   inactiveSince: string | null;
+  /** Only in the connections list: whether the current snapshot has activity. */
+  activityStatus?: ActivityStatus | null;
   /** When its inventory is deleted, 30 days after it became inactive. */
   dataDeletedAfter: string | null;
 }
@@ -277,7 +279,24 @@ export interface TenantUser {
   userPrincipalName: string;
   displayName: string | null;
   accountEnabled: boolean | null;
+  /** Null: not in the usage report. A null date inside: listed, with no activity there. */
+  activity: {
+    lastActivity: string | null;
+    exchange: string | null;
+    oneDrive: string | null;
+    sharePoint: string | null;
+    teams: string | null;
+  } | null;
   licenses: UserLicense[];
+}
+
+export type ActivityStatus = 'AVAILABLE' | 'CONCEALED' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
+
+export interface ActivityState {
+  status: ActivityStatus;
+  reportDate: string | null;
+  matched: number | null;
+  concealed: number | null;
 }
 
 export interface UserInventory {
@@ -285,6 +304,7 @@ export interface UserInventory {
   connectionStatus: Connection['status'];
   syncedAt: string | null;
   lastSyncError: string | null;
+  activity: ActivityState | null;
   data: TenantUser[];
   nextCursor: string | null;
 }

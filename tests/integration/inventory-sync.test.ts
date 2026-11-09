@@ -177,6 +177,9 @@ beforeEach(() => {
   microsoft.intercept = null;
   microsoft.rewriteNextLink = null;
   microsoft.usersPageSize = 999;
+  microsoft.reportLocation = null;
+  microsoft.reportDownloadStatus = 200;
+  microsoft.downloads.length = 0;
 });
 
 afterAll(async () => {
@@ -710,6 +713,7 @@ describe('users and assignments', () => {
         userPrincipalName: 'ann.diaz@contoso.example',
         displayName: 'Ann Diaz',
         accountEnabled: true,
+        activity: null,
         licenses: [
           {
             skuId: E3,
@@ -736,6 +740,7 @@ describe('users and assignments', () => {
         userPrincipalName: 'bob.lee@contoso.example',
         displayName: 'Bob Lee',
         accountEnabled: true,
+        activity: null,
         // The same license held directly and from a group is two assignments.
         licenses: [
           expect.objectContaining({ skuId: E3, source: 'DIRECT', groupId: null }),
@@ -747,6 +752,7 @@ describe('users and assignments', () => {
         userPrincipalName: 'cy.moss@contoso.example',
         displayName: 'Cy Moss',
         accountEnabled: false,
+        activity: null,
         licenses: [],
       },
       {
@@ -754,6 +760,7 @@ describe('users and assignments', () => {
         userPrincipalName: 'dee.park@contoso.example',
         displayName: 'Dee Park',
         accountEnabled: true,
+        activity: null,
         // Listed only in assignedLicenses: recorded as direct, with no state.
         licenses: [
           {
@@ -1426,7 +1433,7 @@ const download = (setup: Setup, kind: 'licenses' | 'users', query = '') =>
 /** The file's lines, without the byte order mark or the final line end. */
 const lines = (body: unknown) => {
   const text = String(body);
-  expect(text.startsWith('﻿')).toBe(true);
+  expect(text.startsWith('\uFEFF')).toBe(true);
   return text.slice(1).replace(/\r\n$/, '').split('\r\n');
 };
 
@@ -1458,13 +1465,13 @@ describe('CSV export', () => {
     await syncedSample(setup);
     const rows = lines((await download(setup, 'users').expect(200)).body);
     expect(rows).toEqual([
-      'User principal name,Display name,Account,Object ID,License,SKU ID,Assigned,Group ID,State,Error,Plans turned off',
-      `ann.diaz@contoso.example,Ann Diaz,Enabled,${oid(1)},SPE_E3,${E3},Direct,,Active,,0`,
-      `ann.diaz@contoso.example,Ann Diaz,Enabled,${oid(1)},VISIOCLIENT,${VISIO},Group,${GROUP},Error,CountViolation,0`,
-      `bob.lee@contoso.example,Bob Lee,Enabled,${oid(2)},SPE_E3,${E3},Direct,,Active,,0`,
-      `bob.lee@contoso.example,Bob Lee,Enabled,${oid(2)},SPE_E3,${E3},Group,${GROUP},Active,,0`,
-      `cy.moss@contoso.example,Cy Moss,Disabled,${oid(3)},,,,,,,`,
-      `dee.park@contoso.example,Dee Park,Disabled,${oid(4)},SPE_E3,${E3},Direct,,Active,,0`,
+      'User principal name,Display name,Account,Object ID,License,SKU ID,Assigned,Group ID,State,Error,Plans turned off,Last activity',
+      `ann.diaz@contoso.example,Ann Diaz,Enabled,${oid(1)},SPE_E3,${E3},Direct,,Active,,0,`,
+      `ann.diaz@contoso.example,Ann Diaz,Enabled,${oid(1)},VISIOCLIENT,${VISIO},Group,${GROUP},Error,CountViolation,0,`,
+      `bob.lee@contoso.example,Bob Lee,Enabled,${oid(2)},SPE_E3,${E3},Direct,,Active,,0,`,
+      `bob.lee@contoso.example,Bob Lee,Enabled,${oid(2)},SPE_E3,${E3},Group,${GROUP},Active,,0,`,
+      `cy.moss@contoso.example,Cy Moss,Disabled,${oid(3)},,,,,,,,`,
+      `dee.park@contoso.example,Dee Park,Disabled,${oid(4)},SPE_E3,${E3},Direct,,Active,,0,`,
     ]);
   });
 
@@ -1548,5 +1555,161 @@ describe('CSV export', () => {
     );
     await purgeInactiveInventory(worker);
     await download(setup, 'users').expect(409);
+  });
+});
+
+// Phase 2 slice 1 (ADR-014): user activity from Microsoft 365 usage reports.
+
+const connectionsOf = (setup: Setup) =>
+  api().get('/v1/connections').set(headers(setup)).expect(200);
+
+/** Three users: Ann active, Bob listed with no activity, Cy not in the report at all. */
+async function syncedWithActivity(setup: Setup) {
+  await isolateRuns(setup);
+  microsoft.setSkus(setup.tenantId, [sku(E3, 'SPE_E3', { enabled: 5, consumed: 3 })]);
+  microsoft.setUsers(setup.tenantId, [
+    user(oid(1), 'Ann Diaz', [{ skuId: E3 }]),
+    user(oid(2), 'Bob Lee', [{ skuId: E3 }]),
+    user(oid(3), 'Cy Moss', [{ skuId: E3 }]),
+  ]);
+  microsoft.setActivity(setup.tenantId, [
+    // Matched whatever the case: principal names aren't case-sensitive.
+    { userPrincipalName: 'ANN.DIAZ@contoso.example', exchange: '2026-11-07', teams: '2026-10-30' },
+    { userPrincipalName: 'bob.lee@contoso.example' },
+    { userPrincipalName: 'gone@contoso.example', exchange: '2026-01-01', deleted: true },
+    { userPrincipalName: 'stranger@contoso.example', exchange: '2026-11-01' },
+  ]);
+}
+
+describe('user activity (ADR-014)', () => {
+  it('stores each user’s last activity per workload, with the report’s date', async () => {
+    const setup = await connected();
+    await syncedWithActivity(setup);
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+
+    const listed = await users(setup).expect(200);
+    expect(listed.body.activity).toEqual({
+      status: 'AVAILABLE',
+      reportDate: '2026-11-08',
+      matched: 2,
+      concealed: 0,
+    });
+    const byName = Object.fromEntries(
+      listed.body.data.map((u: { displayName: string; activity: unknown }) => [
+        u.displayName,
+        u.activity,
+      ]),
+    );
+    expect(byName).toEqual({
+      'Ann Diaz': {
+        lastActivity: '2026-11-07',
+        exchange: '2026-11-07',
+        oneDrive: null,
+        sharePoint: null,
+        teams: '2026-10-30',
+      },
+      // In the report, with no activity: a fact, not missing data.
+      'Bob Lee': {
+        lastActivity: null,
+        exchange: null,
+        oneDrive: null,
+        sharePoint: null,
+        teams: null,
+      },
+      // Not in the report: no evidence either way (DON'T 09).
+      'Cy Moss': null,
+    });
+    expect((await connectionsOf(setup)).body.data[0].activityStatus).toBe('AVAILABLE');
+
+    const rows = lines((await download(setup, 'users').expect(200)).body);
+    expect(rows[0]?.endsWith(',Last activity')).toBe(true);
+    expect(rows[1]?.endsWith(',2026-11-07')).toBe(true);
+    expect(rows[2]?.endsWith(',')).toBe(true);
+
+    // Read with the documented longest period, and downloaded without Unyzo's token.
+    expect(microsoft.graphRequests.filter((path) => path.startsWith('/reports/')).at(-1)).toBe(
+      "/reports/getOffice365ActiveUserDetail(period='D180')",
+    );
+    expect(microsoft.downloads.at(-1)?.authorized).toBe(false);
+  });
+
+  it('AT-010: a tenant that conceals names gets no activity, and says so', async () => {
+    const setup = await connected();
+    await syncedWithActivity(setup);
+    microsoft.setActivity(
+      setup.tenantId,
+      [
+        { userPrincipalName: 'ann.diaz@contoso.example', exchange: '2026-11-07' },
+        { userPrincipalName: 'bob.lee@contoso.example' },
+      ],
+      { concealed: true },
+    );
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    const listed = await users(setup).expect(200);
+    expect(listed.body.activity).toEqual({
+      status: 'CONCEALED',
+      reportDate: '2026-11-08',
+      matched: 0,
+      concealed: 2,
+    });
+    expect(listed.body.data.every((u: { activity: unknown }) => u.activity === null)).toBe(true);
+  });
+
+  it('completes the sync without activity when Reports.Read.All isn’t granted', async () => {
+    const setup = await connected();
+    await syncedWithActivity(setup);
+    microsoft.consent(setup.tenantId, ['LicenseAssignment.Read.All', 'User.Read.All']);
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    // Optional permission: the connection stays healthy, and the inventory is complete.
+    expect(await connectionRow(setup.connectionId)).toMatchObject({
+      status: 'ACTIVE',
+      last_sync_error: null,
+    });
+    const listed = await users(setup).expect(200);
+    expect(listed.body.data).toHaveLength(3);
+    expect(listed.body.activity).toEqual({
+      status: 'PERMISSION_MISSING',
+      reportDate: null,
+      matched: null,
+      concealed: null,
+    });
+    expect((await connectionsOf(setup)).body.data[0].activityStatus).toBe('PERMISSION_MISSING');
+  });
+
+  it('never follows a report download to another host', async () => {
+    const setup = await connected();
+    await syncedWithActivity(setup);
+    microsoft.reportLocation = 'https://attacker.example/collect';
+    microsoft.downloads.length = 0;
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    expect(microsoft.downloads).toEqual([]);
+    expect((await users(setup).expect(200)).body.activity.status).toBe('UNAVAILABLE');
+  });
+
+  it('retries a failed download from the activity stage, then completes without it', async () => {
+    const setup = await connected();
+    await syncedWithActivity(setup);
+    microsoft.reportDownloadStatus = 503;
+    const sync = engine({ maxAttempts: 2 });
+    expect((await sync.runOnce()).outcomes).toEqual(['retry']);
+    const [run] = await runs(setup.connectionId);
+    if (!run) throw new Error('expected a run');
+    expect(await runRow(run.id)).toMatchObject({ status: 'QUEUED', stage: 'ACTIVITY' });
+
+    // The retry starts at the activity stage: no licenses or users are read again.
+    microsoft.graphRequests = [];
+    await makeDue(setup.connectionId);
+    expect((await sync.runOnce()).outcomes).toEqual(['complete']);
+    expect(microsoft.graphRequests.every((path) => path.startsWith('/reports/'))).toBe(true);
+    expect((await users(setup).expect(200)).body.activity.status).toBe('UNAVAILABLE');
+    expect(await runRow(run.id)).toMatchObject({ status: 'COMPLETE', user_count: 3 });
+  });
+
+  it('keeps activity away from the worker role and from requests with no tenant', async () => {
+    const { rows } = await fixtures.admin.query<{ allowed: boolean }>(
+      `SELECT has_table_privilege('unyzo_worker', 'user_activity_snapshots', 'SELECT') AS allowed`,
+    );
+    expect(rows[0]?.allowed).toBe(false);
+    expect((await app_pool.query('SELECT 1 FROM user_activity_snapshots')).rows).toEqual([]);
   });
 });

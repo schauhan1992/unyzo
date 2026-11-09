@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, date, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * Typed query layer only. database/migrations/*.sql is the source of truth for the schema
@@ -225,12 +225,36 @@ export const syncRuns = pgTable('sync_runs', {
   pagesFetched: integer('pages_fetched').notNull().default(0),
   userCount: integer('user_count'),
   assignmentCount: integer('assignment_count'),
+  activityStatus: text('activity_status').$type<ActivityStatus>(),
+  activityReportDate: date('activity_report_date', { mode: 'string' }),
+  activityRows: integer('activity_rows'),
+  activityMatched: integer('activity_matched'),
+  activityConcealed: integer('activity_concealed'),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
   startedAt: timestamptz('started_at'),
   finishedAt: timestamptz('finished_at'),
 });
 
-export type SyncStage = 'LICENSES' | 'USERS' | 'FINALIZING';
+export type SyncStage = 'LICENSES' | 'USERS' | 'ACTIVITY' | 'FINALIZING';
+export type ActivityStatus = 'AVAILABLE' | 'CONCEALED' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
+
+export const userActivitySnapshots = pgTable('user_activity_snapshots', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  syncRunId: uuid('sync_run_id').notNull(),
+  userObjectId: uuid('user_object_id').notNull(),
+  reportRefreshDate: date('report_refresh_date', { mode: 'string' }).notNull(),
+  exchangeLastActivity: date('exchange_last_activity', { mode: 'string' }),
+  onedriveLastActivity: date('onedrive_last_activity', { mode: 'string' }),
+  sharepointLastActivity: date('sharepoint_last_activity', { mode: 'string' }),
+  teamsLastActivity: date('teams_last_activity', { mode: 'string' }),
+  yammerLastActivity: date('yammer_last_activity', { mode: 'string' }),
+  skypeLastActivity: date('skype_last_activity', { mode: 'string' }),
+  lastActivity: date('last_activity', { mode: 'string' }).generatedAlwaysAs(
+    sql`GREATEST(exchange_last_activity, onedrive_last_activity, sharepoint_last_activity, teams_last_activity, yammer_last_activity, skype_last_activity)`,
+  ),
+});
 
 export const providerUsers = pgTable('provider_users', {
   id: uuid('id').primaryKey(),

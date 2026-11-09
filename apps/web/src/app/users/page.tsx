@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AppShell } from '@/components/app-shell';
+import { ActivityNotice, LastActive } from '@/components/activity';
 import { InventoryState } from '@/components/inventory-state';
 import { FailureNotice, Notice } from '@/components/states';
 import {
@@ -195,6 +196,7 @@ export default async function UsersPage({
                   <Link href="/users">Show everyone</Link>
                 </p>
               ) : null}
+              <ActivityNotice activity={inventory.data.activity} />
               <FilterForm filters={filters} />
               {exportProblem ? (
                 <Notice title="The download didn’t start" tone="warning">
@@ -223,6 +225,7 @@ export default async function UsersPage({
                         <tr>
                           <th scope="col">User</th>
                           <th scope="col">Account</th>
+                          <th scope="col">Last active</th>
                           <th scope="col">Licenses</th>
                         </tr>
                       </thead>
@@ -240,6 +243,9 @@ export default async function UsersPage({
                                 : user.accountEnabled
                                   ? 'Enabled'
                                   : 'Disabled'}
+                            </td>
+                            <td>
+                              <LastActive user={user} activity={inventory.data.activity} />
                             </td>
                             <td>
                               {user.licenses.length === 0 ? (

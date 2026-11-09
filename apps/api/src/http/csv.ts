@@ -3,7 +3,7 @@
  */
 
 /** Tells Excel the file is UTF-8, so names with accents or other scripts open correctly. */
-export const UTF8_BOM = '﻿';
+export const UTF8_BOM = '\uFEFF';
 
 /**
  * Text that a spreadsheet would run as a formula (OWASP "CSV injection"). Names and other text come

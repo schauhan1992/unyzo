@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { MicrosoftError, pathFromNextLink, type GraphClient } from '@unyzo/microsoft-graph';
+import {
+  MicrosoftError,
+  parseCsv,
+  pathFromNextLink,
+  type GraphClient,
+} from '@unyzo/microsoft-graph';
 import { withSystemTenantTransaction } from '@unyzo/tenancy';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -124,6 +129,85 @@ const USER_FIELDS =
 /** Graph's largest page for users. */
 export const USERS_FIRST_PAGE = `/users?$select=${USER_FIELDS}&$top=999`;
 
+/**
+ * Office 365 active user detail. D180 is the longest period, so 30-, 60- and 90-day inactivity can be
+ * told apart (ADR-014). Microsoft documents it as a redirect to a CSV download.
+ */
+export const ACTIVITY_REPORT = `/reports/getOffice365ActiveUserDetail(period='D180')`;
+
+const ACTIVITY_DATE_COLUMNS = {
+  exchange: 'Exchange Last Activity Date',
+  onedrive: 'OneDrive Last Activity Date',
+  sharepoint: 'SharePoint Last Activity Date',
+  teams: 'Teams Last Activity Date',
+  yammer: 'Yammer Last Activity Date',
+  skype: 'Skype For Business Last Activity Date',
+} as const;
+type Workload = keyof typeof ACTIVITY_DATE_COLUMNS;
+
+export interface ActivityRow {
+  userPrincipalName: string;
+  lastActivity: Record<Workload, string | null>;
+}
+
+export interface ActivityReport {
+  reportDate: string | null;
+  /** Rows for users that exist, by name. */
+  rows: ActivityRow[];
+  /** Rows whose name the tenant conceals in reports: they can't be matched to anyone (AT-010). */
+  concealed: number;
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Reads the report by its column names, not positions. Deleted users are left out. A name without an
+ * @ is a concealed one: Microsoft replaces names with opaque IDs when the tenant hides them in reports.
+ * A missing column or a malformed date means the report can't be trusted, so nothing is used.
+ */
+export function parseActivityReport(csv: string): ActivityReport {
+  const [header, ...lines] = parseCsv(csv);
+  if (!header) return { reportDate: null, rows: [], concealed: 0 };
+  const column = (name: string) => {
+    const index = header.indexOf(name);
+    if (index < 0) throw new MicrosoftError('invalid_response');
+    return index;
+  };
+  const refresh = column('Report Refresh Date');
+  const upn = column('User Principal Name');
+  const deleted = column('Is Deleted');
+  const dates = Object.fromEntries(
+    Object.entries(ACTIVITY_DATE_COLUMNS).map(([workload, name]) => [workload, column(name)]),
+  ) as Record<Workload, number>;
+
+  const date = (value: string | undefined) => {
+    const text = value?.trim() ?? '';
+    if (text === '') return null;
+    if (!ISO_DATE.test(text)) throw new MicrosoftError('invalid_response');
+    return text;
+  };
+
+  let reportDate: string | null = null;
+  let concealed = 0;
+  const rows: ActivityRow[] = [];
+  for (const line of lines) {
+    reportDate ??= date(line[refresh]);
+    if (line[deleted]?.trim().toLowerCase() === 'true') continue;
+    const name = line[upn]?.trim() ?? '';
+    if (!name.includes('@')) {
+      concealed += 1;
+      continue;
+    }
+    rows.push({
+      userPrincipalName: name,
+      lastActivity: Object.fromEntries(
+        Object.entries(dates).map(([workload, index]) => [workload, date(line[index])]),
+      ) as Record<Workload, string | null>,
+    });
+  }
+  return { reportDate, rows, concealed };
+}
+
 export interface Assignment {
   userObjectId: string;
   skuId: string;
@@ -193,7 +277,15 @@ export interface SyncEngineOptions {
   maxPages?: number;
 }
 
-type Stage = 'LICENSES' | 'USERS' | 'FINALIZING';
+type Stage = 'LICENSES' | 'USERS' | 'ACTIVITY' | 'FINALIZING';
+
+/** What the activity stage found: rows to store, or why there are none. */
+type ActivityResult =
+  | { status: 'AVAILABLE' | 'CONCEALED'; report: ActivityReport }
+  | { status: 'PERMISSION_MISSING' | 'UNAVAILABLE' };
+
+/** Activity rows written per statement. */
+const ACTIVITY_BATCH = 5_000;
 
 /** A run's outcome, written together with any connection change, while it still holds its claim. */
 class StaleClaim extends Error {}
@@ -286,7 +378,11 @@ export class InventorySyncEngine {
         await this.saveUsersPage(run, parsed.data.value, following);
         pages += 1;
         nextLink = following;
-        if (!following) stage = 'FINALIZING';
+        if (!following) stage = 'ACTIVITY';
+      }
+      if (stage === 'ACTIVITY') {
+        await this.saveActivity(run, await this.readActivity(run, tenantId));
+        stage = 'FINALIZING';
       }
     } catch (error) {
       if (error instanceof StaleClaim) return 'stale';
@@ -351,6 +447,81 @@ export class InventorySyncEngine {
     if (status !== 'ACTIVE' && status !== 'DEGRADED') throw new ConnectionInactive();
   }
 
+  /**
+   * Reads the activity report (ADR-014). Activity is secondary: a missing permission or a report
+   * Microsoft can't produce is recorded, not a failed sync. A transient failure is retried with the
+   * run until its last attempt, which then completes without activity. Lost consent still fails the
+   * run, as it does for every other stage.
+   */
+  private async readActivity(run: ClaimedRun, tenantId: string): Promise<ActivityResult> {
+    try {
+      const report = parseActivityReport(
+        await this.options.graph.getReport(tenantId, ACTIVITY_REPORT),
+      );
+      const status = report.concealed > 0 && report.rows.length === 0 ? 'CONCEALED' : 'AVAILABLE';
+      return { status, report };
+    } catch (error) {
+      if (!(error instanceof MicrosoftError)) throw error;
+      if (error.kind === 'forbidden') return { status: 'PERMISSION_MISSING' };
+      if (error.kind === 'not_consented' || error.kind === 'misconfigured') throw error;
+      const transient = error.kind === 'throttled' || error.kind === 'unavailable';
+      if (transient && run.attempts < this.maxAttempts) throw error;
+      return { status: 'UNAVAILABLE' };
+    }
+  }
+
+  /**
+   * Stores each report row against the user with the same principal name in this run's snapshot, in
+   * one transaction with the move to the last stage. Rows that match nobody are counted, not stored.
+   */
+  private async saveActivity(run: ClaimedRun, result: ActivityResult): Promise<void> {
+    await withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
+      await this.checkpoint(c, run, { stage: 'FINALIZING', nextLink: null });
+      const report = 'report' in result ? result.report : null;
+      let matched = 0;
+      for (let i = 0; report && report.reportDate && i < report.rows.length; i += ACTIVITY_BATCH) {
+        const batch = report.rows.slice(i, i + ACTIVITY_BATCH);
+        const { rowCount } = await c.query(
+          `INSERT INTO user_activity_snapshots (id, organization_id, connection_id, sync_run_id,
+             user_object_id, report_refresh_date, exchange_last_activity, onedrive_last_activity,
+             sharepoint_last_activity, teams_last_activity, yammer_last_activity,
+             skype_last_activity)
+           SELECT gen_random_uuid(), $1, $2, $3, u.object_id, $4, r.exchange, r.onedrive,
+             r.sharepoint, r.teams, r.yammer, r.skype
+           FROM jsonb_to_recordset($5::jsonb) AS r(upn text, exchange date, onedrive date,
+             sharepoint date, teams date, yammer date, skype date)
+           JOIN provider_users u
+             ON u.sync_run_id = $3 AND lower(u.user_principal_name) = lower(r.upn)
+           ON CONFLICT (sync_run_id, user_object_id) DO NOTHING`,
+          [
+            run.organizationId,
+            run.connectionId,
+            run.id,
+            report.reportDate,
+            JSON.stringify(
+              batch.map((row) => ({ upn: row.userPrincipalName, ...row.lastActivity })),
+            ),
+          ],
+        );
+        matched += rowCount ?? 0;
+      }
+      await c.query(
+        `UPDATE sync_runs
+         SET activity_status = $2, activity_report_date = $3, activity_rows = $4,
+             activity_matched = $5, activity_concealed = $6
+         WHERE id = $1`,
+        [
+          run.id,
+          result.status,
+          report?.reportDate ?? null,
+          report ? report.rows.length + report.concealed : null,
+          report ? matched : null,
+          report ? report.concealed : null,
+        ],
+      );
+    });
+  }
+
   private async saveLicenses(run: ClaimedRun, skus: Sku[]): Promise<void> {
     await withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
       await this.checkpoint(c, run, { stage: 'USERS', nextLink: null, skuCount: skus.length });
@@ -394,7 +565,7 @@ export class InventorySyncEngine {
   ): Promise<void> {
     await withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
       await this.checkpoint(c, run, {
-        stage: nextLink ? 'USERS' : 'FINALIZING',
+        stage: nextLink ? 'USERS' : 'ACTIVITY',
         nextLink,
         addPage: true,
       });

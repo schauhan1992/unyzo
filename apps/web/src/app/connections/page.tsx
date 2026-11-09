@@ -8,7 +8,13 @@ import {
   startMicrosoftConnection,
 } from '@/lib/connection-actions';
 import { SYNC_ERRORS } from '@/lib/sync-errors';
-import { apiRequest, loadSession, type Connection, type CurrentOrganization } from '@/lib/api';
+import {
+  apiRequest,
+  loadSession,
+  type ActivityStatus,
+  type Connection,
+  type CurrentOrganization,
+} from '@/lib/api';
 
 const ERRORS: Record<string, { title: string; body: string }> = {
   declined: {
@@ -51,6 +57,12 @@ const ERRORS: Record<string, { title: string; body: string }> = {
     title: 'Microsoft 365 couldn’t be reached',
     body: 'Nothing was connected. Try again shortly.',
   },
+};
+
+const ACTIVITY_PROBLEMS: Record<Exclude<ActivityStatus, 'AVAILABLE'>, string> = {
+  PERMISSION_MISSING: 'User activity needs Reports.Read.All: update permissions to add it.',
+  CONCEALED: 'User activity is hidden: the tenant conceals names in usage reports.',
+  UNAVAILABLE: 'User activity couldn’t be read in the last sync.',
 };
 
 const STATUS_LABELS: Record<Connection['status'], string> = {
@@ -202,6 +214,14 @@ export default async function ConnectionsPage({
                       {connection.lastSyncError
                         ? (SYNC_ERRORS[connection.lastSyncError] ?? 'The last sync failed')
                         : 'None'}
+                      {connection.activityStatus && connection.activityStatus !== 'AVAILABLE' ? (
+                        <>
+                          <br />
+                          <span className="muted">
+                            {ACTIVITY_PROBLEMS[connection.activityStatus]}
+                          </span>
+                        </>
+                      ) : null}
                     </td>
                     <td>
                       <div className="inline-actions">
@@ -212,10 +232,14 @@ export default async function ConnectionsPage({
                             <button type="submit">Sync now</button>
                           </form>
                         ) : null}
-                        {canConnect && connection.status !== 'ACTIVE' ? (
-                          // Consent again: also how a degraded connection gets missing permissions.
+                        {canConnect &&
+                        (connection.status !== 'ACTIVE' ||
+                          connection.activityStatus === 'PERMISSION_MISSING') ? (
+                          // Consent again: also how a connection gets permissions added since.
                           <form action={startMicrosoftConnection}>
-                            <button type="submit">Reconnect</button>
+                            <button type="submit">
+                              {connection.status === 'ACTIVE' ? 'Update permissions' : 'Reconnect'}
+                            </button>
                           </form>
                         ) : null}
                         {canSync && connection.status !== 'DISCONNECTED' ? (

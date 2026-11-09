@@ -5,6 +5,7 @@ import {
   providerUsers,
   syncRuns,
   tenantSkus,
+  userActivitySnapshots,
 } from '@unyzo/database';
 import { recordAllowed } from '@unyzo/auditing';
 import { queueSync } from '@unyzo/inventory';
@@ -57,6 +58,7 @@ const USER_COLUMNS = [
   'State',
   'Error',
   'Plans turned off',
+  'Last activity',
 ];
 
 /**
@@ -197,6 +199,7 @@ export class InventoryService {
         connectionStatus: connection.status,
         syncedAt: runId ? connection.lastSyncedAt : null,
         lastSyncError: connection.lastSyncError,
+        activity: runId ? await this.activityState(db, runId) : null,
       };
       if (!runId) return { ...envelope, data: [], nextCursor: null };
 
@@ -318,8 +321,9 @@ export class InventoryService {
           const status =
             user.accountEnabled === null ? null : user.accountEnabled ? 'Enabled' : 'Disabled';
           const identity = [user.userPrincipalName, user.displayName, status, user.objectId];
+          const lastActivity = user.activity?.lastActivity ?? null;
           if (user.licenses.length === 0) {
-            chunk += csvRow([...identity, null, null, null, null, null, null, null]);
+            chunk += csvRow([...identity, null, null, null, null, null, null, null, lastActivity]);
           }
           for (const license of user.licenses) {
             chunk += csvRow([
@@ -331,6 +335,7 @@ export class InventoryService {
               license.state,
               license.errorCode,
               license.disabledPlanCount,
+              lastActivity,
             ]);
           }
         }
@@ -392,6 +397,20 @@ export class InventoryService {
     );
   }
 
+  /** Whether a snapshot has activity, and why not if it doesn't (ADR-014). Null for older runs. */
+  private async activityState(db: ContextDb, runId: string) {
+    const [run] = await db
+      .select({
+        status: syncRuns.activityStatus,
+        reportDate: syncRuns.activityReportDate,
+        matched: syncRuns.activityMatched,
+        concealed: syncRuns.activityConcealed,
+      })
+      .from(syncRuns)
+      .where(eq(syncRuns.id, runId));
+    return run?.status ? { ...run, status: run.status } : null;
+  }
+
   /** One page of filtered users, by name, each with all their licenses. */
   private async usersPage(
     db: ContextDb,
@@ -407,8 +426,21 @@ export class InventoryService {
         displayName: providerUsers.displayName,
         accountEnabled: providerUsers.accountEnabled,
         sortName: sql<string>`${providerUsers.sortName}`,
+        activityId: userActivitySnapshots.id,
+        lastActivity: userActivitySnapshots.lastActivity,
+        exchange: userActivitySnapshots.exchangeLastActivity,
+        oneDrive: userActivitySnapshots.onedriveLastActivity,
+        sharePoint: userActivitySnapshots.sharepointLastActivity,
+        teams: userActivitySnapshots.teamsLastActivity,
       })
       .from(providerUsers)
+      .leftJoin(
+        userActivitySnapshots,
+        and(
+          eq(userActivitySnapshots.syncRunId, providerUsers.syncRunId),
+          eq(userActivitySnapshots.userObjectId, providerUsers.objectId),
+        ),
+      )
       .where(
         and(
           this.userConditions(runId, filters),
@@ -469,6 +501,15 @@ export class InventoryService {
         userPrincipalName: user.userPrincipalName,
         displayName: user.displayName,
         accountEnabled: user.accountEnabled,
+        activity: user.activityId
+          ? {
+              lastActivity: user.lastActivity,
+              exchange: user.exchange,
+              oneDrive: user.oneDrive,
+              sharePoint: user.sharePoint,
+              teams: user.teams,
+            }
+          : null,
         licenses: (byUser.get(user.objectId) ?? []).map((a) => ({
           skuId: a.skuId,
           skuPartNumber: a.skuPartNumber,

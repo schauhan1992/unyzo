@@ -18,8 +18,11 @@ registrations**, choose **New registration**:
 Then:
 
 1. **API permissions:** choose **Add a permission → Microsoft Graph → Application permissions**, and
-   add exactly `LicenseAssignment.Read.All` and `User.Read.All`. Remove the delegated `User.Read`
-   default. Don't add anything else: Unyzo never requests write permissions (PRD DON'T 04).
+   add exactly `LicenseAssignment.Read.All`, `User.Read.All` and `Reports.Read.All`. Remove the
+   delegated `User.Read` default. Don't add anything else: Unyzo never requests write permissions (PRD
+   DON'T 04). `Reports.Read.All` is for user activity (ADR-014). Without it, everything else works and
+   activity shows "needs one more permission". To add it to an existing connection, add it here, then
+   click **Update permissions** on the Connections page.
 2. **Don't grant consent here.** Leave "Grant admin consent" alone: Unyzo's Connect button asks for it,
    which is the flow being tested.
 3. **Implicit grant and ID tokens:** leave unticked. The inventory app never signs anyone in.
