@@ -20,6 +20,7 @@ export default async function setup(): Promise<void> {
     databaseName: testEnv.databaseName,
     migratorPassword: testEnv.migratorPassword,
     appPassword: testEnv.appPassword,
+    workerPassword: testEnv.workerPassword,
   });
   await runMigrations(testEnv.migratorUrl);
 }

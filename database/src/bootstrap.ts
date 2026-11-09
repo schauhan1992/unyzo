@@ -6,11 +6,12 @@ export interface BootstrapOptions {
   databaseName: string;
   migratorPassword: string;
   appPassword: string;
+  workerPassword: string;
 }
 
 /**
- * Creates the two least-privilege login roles and the application database. Neither role is a
- * superuser or has BYPASSRLS. Idempotent. In hosted environments this belongs to IaC.
+ * Creates the least-privilege login roles and the application database. No role is a superuser or
+ * has BYPASSRLS. Idempotent. In hosted environments this belongs to IaC.
  */
 export async function bootstrapDatabase(options: BootstrapOptions): Promise<void> {
   if (!/^[a-z_][a-z0-9_]*$/.test(options.databaseName)) {
@@ -21,6 +22,7 @@ export async function bootstrapDatabase(options: BootstrapOptions): Promise<void
   try {
     await ensureRole(client, 'unyzo_migrator', options.migratorPassword);
     await ensureRole(client, 'unyzo_app', options.appPassword);
+    await ensureRole(client, 'unyzo_worker', options.workerPassword);
     const existing = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [
       options.databaseName,
     ]);
@@ -28,7 +30,9 @@ export async function bootstrapDatabase(options: BootstrapOptions): Promise<void
       await client.query(`CREATE DATABASE ${options.databaseName} OWNER unyzo_migrator`);
     }
     await client.query(`REVOKE ALL ON DATABASE ${options.databaseName} FROM PUBLIC`);
-    await client.query(`GRANT CONNECT ON DATABASE ${options.databaseName} TO unyzo_app`);
+    await client.query(
+      `GRANT CONNECT ON DATABASE ${options.databaseName} TO unyzo_app, unyzo_worker`,
+    );
   } finally {
     await client.end();
   }

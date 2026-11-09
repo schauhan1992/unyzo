@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { boolean, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 /**
  * Typed query layer only. database/migrations/*.sql is the source of truth for the schema
@@ -161,4 +161,28 @@ export const platformAuditEvents = pgTable('platform_audit_events', {
     .notNull()
     .default(sql`'{}'::jsonb`),
   occurredAt: timestamptz('occurred_at').notNull().defaultNow(),
+});
+
+export const outboxEvents = pgTable('outbox_events', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  eventType: text('event_type').notNull(),
+  payload: jsonb('payload')
+    .notNull()
+    .default(sql`'{}'::jsonb`),
+  deduplicationKey: text('deduplication_key'),
+  status: text('status').notNull().default('PENDING'),
+  attempts: integer('attempts').notNull().default(0),
+  availableAt: timestamptz('available_at').notNull().defaultNow(),
+  lockedUntil: timestamptz('locked_until'),
+  claimToken: uuid('claim_token'),
+  lastError: text('last_error'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  deliveredAt: timestamptz('delivered_at'),
+});
+
+export const outboxDeliveries = pgTable('outbox_deliveries', {
+  eventId: uuid('event_id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  processedAt: timestamptz('processed_at').notNull().defaultNow(),
 });

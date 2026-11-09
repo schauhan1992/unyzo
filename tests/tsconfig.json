@@ -9,6 +9,7 @@
     { "path": "../packages/auth" },
     { "path": "../packages/authorization" },
     { "path": "../packages/feature-flags" },
+    { "path": "../packages/outbox" },
     { "path": "../packages/tenancy" }
   ]
 }

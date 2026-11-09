@@ -277,6 +277,25 @@ importers:
         specifier: ^6.0.3
         version: 6.0.3
 
+  apps/workers:
+    dependencies:
+      '@unyzo/outbox':
+        specifier: workspace:*
+        version: link:../../packages/outbox
+      '@unyzo/tenancy':
+        specifier: workspace:*
+        version: link:../../packages/tenancy
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   database:
     dependencies:
       drizzle-orm:
@@ -318,6 +337,25 @@ importers:
   packages/authorization: {}
 
   packages/feature-flags: {}
+
+  packages/outbox:
+    dependencies:
+      '@unyzo/database':
+        specifier: workspace:*
+        version: link:../../database
+      '@unyzo/tenancy':
+        specifier: workspace:*
+        version: link:../tenancy
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
 
   packages/tenancy:
     dependencies:
@@ -364,6 +402,9 @@ importers:
       '@unyzo/feature-flags':
         specifier: workspace:*
         version: link:../packages/feature-flags
+      '@unyzo/outbox':
+        specifier: workspace:*
+        version: link:../packages/outbox
       '@unyzo/tenancy':
         specifier: workspace:*
         version: link:../packages/tenancy

@@ -83,6 +83,19 @@ export function withTenantTransaction<T>(
   );
 }
 
+/**
+ * Runs background work for one organization with no acting user, such as an outbox handler. The
+ * organization must come from a server-written record, never from client input.
+ */
+export function withSystemTenantTransaction<T>(
+  pool: pg.Pool,
+  organizationId: string,
+  work: (db: ContextDb, client: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  assertUuid(organizationId, 'organization id');
+  return runInContext(pool, { 'app.organization_id': organizationId }, work);
+}
+
 /** Runs work as an authenticated user with no selected organization. */
 export function withUserTransaction<T>(
   pool: pg.Pool,

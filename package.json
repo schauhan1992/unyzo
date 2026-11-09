@@ -24,7 +24,8 @@
     "db:provision-user": "pnpm --filter @unyzo/database provision-user",
     "db:grant-platform-role": "pnpm --filter @unyzo/database grant-platform-role",
     "dev:api": "pnpm --filter @unyzo/api dev",
-    "dev:web": "pnpm --filter @unyzo/web dev"
+    "dev:web": "pnpm --filter @unyzo/web dev",
+    "dev:workers": "pnpm --filter @unyzo/workers dev"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
