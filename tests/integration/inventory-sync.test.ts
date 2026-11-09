@@ -524,6 +524,31 @@ describe('the schedule (plan D6)', () => {
     expect(await scheduled(due.connectionId)).toBe(1);
   });
 
+  it('waits an hour after a failed sync before scheduling another, so failures don’t loop', async () => {
+    const failing = await connected();
+    await fixtures.admin.query(
+      `UPDATE sync_runs SET status = 'FAILED', finished_at = now(), error_code = 'UNAVAILABLE'
+       WHERE connection_id = $1 AND status IN ('QUEUED', 'RUNNING')`,
+      [failing.connectionId],
+    );
+    await fixtures.admin.query(
+      `UPDATE provider_connections SET last_synced_at = now() - interval '25 hours' WHERE id = $1`,
+      [failing.connectionId],
+    );
+    const scheduled = async () =>
+      (await runs(failing.connectionId)).filter((r) => r.trigger === 'SCHEDULED').length;
+
+    await engine().scheduleDue();
+    expect(await scheduled()).toBe(0);
+
+    await fixtures.admin.query(
+      `UPDATE sync_runs SET created_at = now() - interval '2 hours' WHERE connection_id = $1`,
+      [failing.connectionId],
+    );
+    await engine().scheduleDue();
+    expect(await scheduled()).toBe(1);
+  });
+
   it('purges old runs and their snapshots, but never the current one', async () => {
     const setup = await connected();
     await isolateRuns(setup);
