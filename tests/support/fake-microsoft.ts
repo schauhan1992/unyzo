@@ -19,6 +19,8 @@ interface FakeTenant {
   activity: ActivityRow[];
   /** The tenant hides names in reports, so rows carry hashed IDs (AT-010). */
   concealed: boolean;
+  /** What GET /directory/subscriptions returns for this tenant. */
+  subscriptions: unknown[];
 }
 
 export interface ActivityRow {
@@ -67,6 +69,7 @@ export class FakeMicrosoft {
       users: existing?.users ?? [],
       activity: existing?.activity ?? [],
       concealed: existing?.concealed ?? false,
+      subscriptions: existing?.subscriptions ?? [],
     });
   }
 
@@ -76,6 +79,10 @@ export class FakeMicrosoft {
 
   setUsers(tenantId: string, users: unknown[]): void {
     this.tenant(tenantId).users = users;
+  }
+
+  setSubscriptions(tenantId: string, subscriptions: unknown[]): void {
+    this.tenant(tenantId).subscriptions = subscriptions;
   }
 
   setActivity(tenantId: string, rows: ActivityRow[], options: { concealed?: boolean } = {}): void {
@@ -102,6 +109,7 @@ export class FakeMicrosoft {
       users: existing?.users ?? [],
       activity: existing?.activity ?? [],
       concealed: existing?.concealed ?? false,
+      subscriptions: existing?.subscriptions ?? [],
     });
   }
 
@@ -183,7 +191,9 @@ export class FakeMicrosoft {
         ? 'User.Read.All'
         : report
           ? 'Reports.Read.All'
-          : null;
+          : path.startsWith('/directory/subscriptions')
+            ? 'Organization.Read.All'
+            : null;
     if (!needs) return Response.json({ error: { code: 'NotFound' } }, { status: 404 });
     const granted = this.tokenPermissions.get(authorization.replace(/^Bearer /, ''));
     if (!tenant.permissions.has(needs) || !granted?.has(needs)) {
@@ -194,6 +204,7 @@ export class FakeMicrosoft {
       const location = this.reportLocation ?? `${REPORT_HOST}${encodeURIComponent(tenantId ?? '')}`;
       return new Response('', { status: 302, headers: { location, 'content-type': 'text/plain' } });
     }
+    if (needs === 'Organization.Read.All') return Response.json({ value: tenant.subscriptions });
     if (needs === 'LicenseAssignment.Read.All') return Response.json({ value: tenant.skus });
     return Response.json(this.usersPage(url, tenant));
   }
@@ -300,6 +311,38 @@ export function user(
       disabledPlans: [],
       lastUpdatedDateTime: '2026-11-01T00:00:00Z',
     })),
+  };
+}
+
+/** A companySubscription in the shape Graph documents, with sensible defaults. */
+export function subscription(
+  id: string,
+  skuId: string,
+  skuPartNumber: string,
+  options: {
+    totalLicenses?: number;
+    status?: string;
+    isTrial?: boolean;
+    nextLifecycleDateTime?: string | null;
+  } = {},
+) {
+  return {
+    createdDateTime: '2026-03-01T00:00:00Z',
+    commerceSubscriptionId: `commerce-${id.slice(0, 8)}`,
+    id,
+    isTrial: options.isTrial ?? false,
+    nextLifecycleDateTime:
+      options.nextLifecycleDateTime === undefined
+        ? '2027-03-01T00:00:00Z'
+        : options.nextLifecycleDateTime,
+    serviceStatus: [],
+    skuId,
+    skuPartNumber,
+    status: options.status ?? 'Enabled',
+    totalLicenses: options.totalLicenses ?? 10,
+    ownerId: 'fe04f19f-d924-42b7-9dee-edf4e3fab7f6',
+    ownerTenantId: '331af819-4e0b-49f7-a6bf-14e1165ad3a0',
+    ownerType: 'User',
   };
 }
 

@@ -1,7 +1,8 @@
 # Phase 2 plan: optimization
 
 - **Status:** Decisions D9 to D12 confirmed by the owner on 2026-11-09, as recommended (section 6).
-  Slice 1 (activity, ADR-014) is built. Slices 2 to 6 are not.
+  Slices 1 (activity, ADR-014) and 2 (subscriptions, terms and prices, ADR-015) are built. Slices 3 to
+  6 are not.
 - **Date:** 2026-11-09
 - **PRD scope:** UNY-021 to UNY-030 (section 10, Phase 2), with sections 5 (commercial and optimization
   tables), 6.2, 7, 7.1 and 9, DO 16 to 18, DON'T 06 to 10 and 16, and AT-009 to AT-012

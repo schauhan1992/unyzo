@@ -32,6 +32,8 @@ import { ConnectionsController } from './modules/connections.controller.js';
 import { ConnectionsService } from './modules/connections.service.js';
 import { InventoryController } from './modules/inventory.controller.js';
 import { InventoryService } from './modules/inventory.service.js';
+import { CommercialController } from './modules/commercial.controller.js';
+import { CommercialService } from './modules/commercial.service.js';
 import { GraphClient, type GraphClientOptions } from '@unyzo/microsoft-graph';
 
 export interface AppOverrides {
@@ -51,6 +53,7 @@ class PoolLifecycle implements OnModuleDestroy {
 
 const SHARED_CONTROLLERS = [
   InventoryController,
+  CommercialController,
   ConnectionsController,
   HealthController,
   AuthController,
@@ -109,6 +112,7 @@ class AppModule {
         FeatureFlagsService,
         ConnectionsService,
         InventoryService,
+        CommercialService,
         {
           provide: MICROSOFT_GRAPH,
           inject: [ENTRA_FETCH],

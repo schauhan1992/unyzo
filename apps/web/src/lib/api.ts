@@ -142,6 +142,8 @@ export interface Connection {
   inactiveSince: string | null;
   /** Only in the connections list: whether the current snapshot has activity. */
   activityStatus?: ActivityStatus | null;
+  /** Only in the connections list: whether the current snapshot has subscriptions. */
+  subscriptionsStatus?: 'AVAILABLE' | 'PERMISSION_MISSING' | 'UNAVAILABLE' | null;
   /** When its inventory is deleted, 30 days after it became inactive. */
   dataDeletedAfter: string | null;
 }
@@ -307,4 +309,54 @@ export interface UserInventory {
   activity: ActivityState | null;
   data: TenantUser[];
   nextCursor: string | null;
+}
+
+export type Commitment = 'MONTHLY' | 'ANNUAL' | 'TRIENNIAL';
+
+export interface SubscriptionTerms {
+  commitment: Commitment;
+  billingFrequency: Commitment;
+  termEnd: string | null;
+  noticeDays: number;
+  version: number;
+  updatedAt: string;
+}
+
+/** Money is always a decimal string from the API, never a number (DON'T 16). */
+export interface CommercialSubscription {
+  subscriptionId: string;
+  commerceSubscriptionId: string | null;
+  skuId: string;
+  skuPartNumber: string;
+  status: string;
+  isTrial: boolean;
+  totalLicenses: number;
+  renewsOrEndsAt: string | null;
+  terms: SubscriptionTerms | null;
+  termEnd: string | null;
+  decideBy: string | null;
+  price: { unitPriceMonthly: string; currency: string; effectiveFrom: string } | null;
+  monthlyCost: string | null;
+}
+
+export interface SubscriptionList {
+  connectionId: string;
+  connectionStatus: Connection['status'];
+  syncedAt: string | null;
+  subscriptions: {
+    status: 'AVAILABLE' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
+    count: number | null;
+  } | null;
+  currency: string;
+  data: CommercialSubscription[];
+}
+
+export interface PriceBookEntry {
+  id: string;
+  skuId: string;
+  skuPartNumber: string | null;
+  unitPriceMonthly: string;
+  currency: string;
+  effectiveFrom: string;
+  createdAt: string;
 }

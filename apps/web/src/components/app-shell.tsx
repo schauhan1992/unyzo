@@ -23,6 +23,7 @@ export function AppShell({
           <Link href="/">Overview</Link>
           <Link href="/licenses">Licenses</Link>
           <Link href="/users">Users</Link>
+          <Link href="/subscriptions">Subscriptions</Link>
           <Link href="/connections">Connections</Link>
           <Link href="/audit">Audit log</Link>
           {me.platformPermissions.includes('platform.feature.manage') ? (

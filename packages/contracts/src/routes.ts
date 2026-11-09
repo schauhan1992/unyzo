@@ -135,6 +135,62 @@ const activityState = z
   })
   .nullable();
 
+/**
+ * Money as an exact decimal string, such as "1234.5000": never a JavaScript number (PRD DO 17,
+ * DON'T 16). Totals can be larger than any one price.
+ */
+const money = z.string().regex(/^\d{1,16}(\.\d{1,4})?$/);
+/** A price as entered: what the database's numeric(14, 4) holds. */
+const moneyInput = z
+  .string()
+  .regex(/^\d{1,10}(\.\d{1,4})?$/, 'A decimal amount with up to 4 decimal places, such as 1234.50');
+const currency = z.string().regex(/^[A-Z]{3}$/);
+const commitment = z.enum(['MONTHLY', 'ANNUAL', 'TRIENNIAL']);
+
+const subscriptionTermsView = z.strictObject({
+  commitment,
+  billingFrequency: commitment,
+  // Overrides Microsoft's renewal date when the contract says otherwise.
+  termEnd: z.iso.date().nullable(),
+  noticeDays: z.number().int().min(0).max(365),
+  version: z.number().int().min(1),
+  updatedAt: timestamp,
+});
+
+const commercialSubscription = z.strictObject({
+  subscriptionId: microsoftId,
+  commerceSubscriptionId: z.string().nullable(),
+  skuId: microsoftId,
+  skuPartNumber: z.string(),
+  status: z.string(),
+  isTrial: z.boolean(),
+  totalLicenses: z.number().int().min(0),
+  // From Microsoft: when it moves to its next status if not renewed.
+  renewsOrEndsAt: timestamp.nullable(),
+  terms: subscriptionTermsView.nullable(),
+  // The terms' end date if entered, otherwise Microsoft's date.
+  termEnd: z.iso.date().nullable(),
+  // The last day to make a change: the term's end minus the notice period.
+  decideBy: z.iso.date().nullable(),
+  // Today's price from the price book, if there is one.
+  price: z
+    .strictObject({ unitPriceMonthly: money, currency, effectiveFrom: z.iso.date() })
+    .nullable(),
+  // Price × licenses, as an estimate of the list cost. Null without a price.
+  monthlyCost: money.nullable(),
+});
+
+const priceBookEntry = z.strictObject({
+  id: z.uuid(),
+  skuId: microsoftId,
+  // The product's name from the latest sync, if Unyzo has seen it.
+  skuPartNumber: z.string().nullable(),
+  unitPriceMonthly: money,
+  currency,
+  effectiveFrom: z.iso.date(),
+  createdAt: timestamp,
+});
+
 const connectionId = { connectionId: z.uuid() };
 
 /** The users list's filters, shared by its CSV export. */
@@ -465,6 +521,9 @@ export const routes = {
         connection.extend({
           // From the current snapshot: whether usage reports could be read (ADR-014).
           activityStatus: activityState.unwrap().shape.status.nullable(),
+          subscriptionsStatus: z
+            .enum(['AVAILABLE', 'PERMISSION_MISSING', 'UNAVAILABLE'])
+            .nullable(),
         }),
       ),
     }),
@@ -637,6 +696,103 @@ export const routes = {
     response: null,
     produces: 'text/csv',
     errors: exportErrors,
+  }),
+
+  listSubscriptions: defineRoute({
+    id: 'listSubscriptions',
+    method: 'GET',
+    path: '/v1/connections/{connectionId}/subscriptions',
+    summary:
+      'Subscriptions from the last complete sync, with their terms and today’s price (ADR-015)',
+    tag: 'Commercial',
+    access: { kind: 'permission', permission: 'contract.read' },
+    status: 200,
+    params: connectionId,
+    response: z.strictObject({
+      connectionId: z.uuid(),
+      connectionStatus: connection.shape.status,
+      syncedAt: timestamp.nullable(),
+      // Whether Microsoft's subscriptions could be read, and if not, why not.
+      subscriptions: z
+        .strictObject({
+          status: z.enum(['AVAILABLE', 'PERMISSION_MISSING', 'UNAVAILABLE']),
+          count: z.number().int().min(0).nullable(),
+        })
+        .nullable(),
+      currency,
+      data: z.array(commercialSubscription),
+    }),
+    errors: [{ status: 404, description: 'No such connection in this organization' }],
+  }),
+
+  setSubscriptionTerms: defineRoute({
+    id: 'setSubscriptionTerms',
+    method: 'PUT',
+    path: '/v1/connections/{connectionId}/subscriptions/{subscriptionId}/terms',
+    summary: 'Record a subscription’s contract terms. Audited',
+    tag: 'Commercial',
+    access: { kind: 'permission', permission: 'renewal.manage' },
+    status: 200,
+    params: { connectionId: z.uuid(), subscriptionId: microsoftId },
+    body: z.strictObject({
+      commitment,
+      billingFrequency: commitment,
+      termEnd: z.iso.date().nullable(),
+      noticeDays: z.number().int().min(0).max(365),
+      // The version last read, or null when entering terms for the first time.
+      version: z.number().int().min(1).nullable(),
+    }),
+    bodyRequired: true,
+    response: subscriptionTermsView,
+    errors: [
+      { status: 404, description: 'No such subscription in the last complete sync' },
+      { status: 409, description: 'VERSION_CONFLICT: someone else changed these terms first' },
+    ],
+  }),
+
+  listPriceBook: defineRoute({
+    id: 'listPriceBook',
+    method: 'GET',
+    path: '/v1/price-book',
+    summary: 'The organization’s prices per product, newest first',
+    tag: 'Commercial',
+    access: { kind: 'permission', permission: 'contract.read' },
+    status: 200,
+    response: z.strictObject({ currency, data: z.array(priceBookEntry) }),
+  }),
+
+  addPriceBookEntry: defineRoute({
+    id: 'addPriceBookEntry',
+    method: 'POST',
+    path: '/v1/price-book',
+    summary:
+      'Add a monthly price per license, in the organization’s currency, from a date. Audited',
+    tag: 'Commercial',
+    access: { kind: 'permission', permission: 'renewal.manage' },
+    status: 201,
+    body: z.strictObject({
+      skuId: microsoftId,
+      unitPriceMonthly: moneyInput,
+      effectiveFrom: z.iso.date(),
+    }),
+    bodyRequired: true,
+    response: priceBookEntry,
+    errors: [
+      { status: 409, description: 'PRICE_EXISTS: this product already has a price from that date' },
+    ],
+  }),
+
+  removePriceBookEntry: defineRoute({
+    id: 'removePriceBookEntry',
+    method: 'DELETE',
+    path: '/v1/price-book/{entryId}',
+    summary: 'Remove a price entered by mistake. Audited',
+    tag: 'Commercial',
+    access: { kind: 'permission', permission: 'renewal.manage' },
+    status: 204,
+    params: { entryId: z.uuid() },
+    response: null,
+    errors: [{ status: 404, description: 'No such price in this organization' }],
   }),
 
   inventorySummary: defineRoute({

@@ -129,6 +129,26 @@ const USER_FIELDS =
 /** Graph's largest page for users. */
 export const USERS_FIRST_PAGE = `/users?$select=${USER_FIELDS}&$top=999`;
 
+/** The documented companySubscription shape, keeping only what Unyzo stores (ADR-015). */
+const companySubscription = z.object({
+  id: guid,
+  commerceSubscriptionId: z.string().max(100).nullish(),
+  skuId: guid,
+  skuPartNumber: z.string().min(1).max(200),
+  status: z.string().min(1).max(40),
+  isTrial: z.boolean().nullish(),
+  totalLicenses: z.number().int().min(0).nullish(),
+  createdDateTime: z.iso.datetime({ offset: true }).nullish(),
+  nextLifecycleDateTime: z.iso.datetime({ offset: true }).nullish(),
+});
+const subscriptionsPage = z.object({
+  value: z.array(companySubscription),
+  '@odata.nextLink': z.string().optional(),
+});
+type CompanySubscription = z.output<typeof companySubscription>;
+
+export const SUBSCRIPTIONS_FIRST_PAGE = '/directory/subscriptions';
+
 /**
  * Office 365 active user detail. D180 is the longest period, so 30-, 60- and 90-day inactivity can be
  * told apart (ADR-014). Microsoft documents it as a redirect to a CSV download.
@@ -277,7 +297,15 @@ export interface SyncEngineOptions {
   maxPages?: number;
 }
 
-type Stage = 'LICENSES' | 'USERS' | 'ACTIVITY' | 'FINALIZING';
+type Stage = 'LICENSES' | 'SUBSCRIPTIONS' | 'USERS' | 'ACTIVITY' | 'FINALIZING';
+
+/** What the subscriptions stage found, or why there's nothing. */
+type SubscriptionsResult =
+  | { status: 'AVAILABLE'; subscriptions: CompanySubscription[] }
+  | { status: 'PERMISSION_MISSING' | 'UNAVAILABLE' };
+
+/** A tenant has a handful of subscriptions. Many pages means something is wrong. */
+const SUBSCRIPTION_PAGE_LIMIT = 20;
 
 /** What the activity stage found: rows to store, or why there are none. */
 type ActivityResult =
@@ -364,6 +392,10 @@ export class InventorySyncEngine {
         const parsed = subscribedSkus.safeParse(body);
         if (!parsed.success) throw new MicrosoftError('invalid_response');
         await this.saveLicenses(run, parsed.data.value);
+        stage = 'SUBSCRIPTIONS';
+      }
+      if (stage === 'SUBSCRIPTIONS') {
+        await this.saveSubscriptions(run, await this.readSubscriptions(run, tenantId));
         stage = 'USERS';
         nextLink = null;
       }
@@ -461,13 +493,85 @@ export class InventorySyncEngine {
       const status = report.concealed > 0 && report.rows.length === 0 ? 'CONCEALED' : 'AVAILABLE';
       return { status, report };
     } catch (error) {
-      if (!(error instanceof MicrosoftError)) throw error;
-      if (error.kind === 'forbidden') return { status: 'PERMISSION_MISSING' };
-      if (error.kind === 'not_consented' || error.kind === 'misconfigured') throw error;
-      const transient = error.kind === 'throttled' || error.kind === 'unavailable';
-      if (transient && run.attempts < this.maxAttempts) throw error;
-      return { status: 'UNAVAILABLE' };
+      return { status: this.optionalFailure(run, error) };
     }
+  }
+
+  /**
+   * For data from an optional permission (ADR-014, ADR-015): what to record instead of failing the run.
+   * A transient failure is rethrown, so the run retries this stage, until its last attempt. Lost
+   * consent and a rejected app credential are rethrown always, as for every stage.
+   */
+  private optionalFailure(run: ClaimedRun, error: unknown): 'PERMISSION_MISSING' | 'UNAVAILABLE' {
+    if (!(error instanceof MicrosoftError)) throw error;
+    if (error.kind === 'forbidden') return 'PERMISSION_MISSING';
+    if (error.kind === 'not_consented' || error.kind === 'misconfigured') throw error;
+    const transient = error.kind === 'throttled' || error.kind === 'unavailable';
+    if (transient && run.attempts < this.maxAttempts) throw error;
+    return 'UNAVAILABLE';
+  }
+
+  /** Reads every subscription, following Microsoft's paging if it sends any (ADR-015). */
+  private async readSubscriptions(run: ClaimedRun, tenantId: string): Promise<SubscriptionsResult> {
+    try {
+      const subscriptions: CompanySubscription[] = [];
+      let path: string | null = SUBSCRIPTIONS_FIRST_PAGE;
+      for (let page = 0; path; page += 1) {
+        if (page >= SUBSCRIPTION_PAGE_LIMIT) throw new MicrosoftError('invalid_response');
+        const parsed = subscriptionsPage.safeParse(await this.options.graph.get(tenantId, path));
+        if (!parsed.success) throw new MicrosoftError('invalid_response');
+        subscriptions.push(...parsed.data.value);
+        const next = parsed.data['@odata.nextLink'];
+        path = next ? pathFromNextLink(next, '/directory/subscriptions') : null;
+      }
+      return { status: 'AVAILABLE', subscriptions };
+    } catch (error) {
+      return { status: this.optionalFailure(run, error) };
+    }
+  }
+
+  private async saveSubscriptions(run: ClaimedRun, result: SubscriptionsResult): Promise<void> {
+    await withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
+      await this.checkpoint(c, run, { stage: 'USERS', nextLink: null });
+      const subscriptions = 'subscriptions' in result ? result.subscriptions : [];
+      if (subscriptions.length > 0) {
+        await c.query(
+          `INSERT INTO commercial_subscriptions (id, organization_id, connection_id, sync_run_id,
+             subscription_id, commerce_subscription_id, sku_id, sku_part_number, status, is_trial,
+             total_licenses, created_at_microsoft, next_lifecycle_at)
+           SELECT gen_random_uuid(), $1, $2, $3, s.subscription_id, s.commerce_subscription_id,
+             s.sku_id, s.sku_part_number, s.status, s.is_trial, s.total_licenses,
+             s.created_at_microsoft, s.next_lifecycle_at
+           FROM jsonb_to_recordset($4::jsonb) AS s(subscription_id uuid,
+             commerce_subscription_id text, sku_id uuid, sku_part_number text, status text,
+             is_trial boolean, total_licenses integer, created_at_microsoft timestamptz,
+             next_lifecycle_at timestamptz)
+           ON CONFLICT (sync_run_id, subscription_id) DO NOTHING`,
+          [
+            run.organizationId,
+            run.connectionId,
+            run.id,
+            JSON.stringify(
+              subscriptions.map((s) => ({
+                subscription_id: s.id,
+                commerce_subscription_id: s.commerceSubscriptionId ?? null,
+                sku_id: s.skuId,
+                sku_part_number: s.skuPartNumber,
+                status: s.status,
+                is_trial: s.isTrial ?? false,
+                total_licenses: s.totalLicenses ?? 0,
+                created_at_microsoft: s.createdDateTime ?? null,
+                next_lifecycle_at: s.nextLifecycleDateTime ?? null,
+              })),
+            ),
+          ],
+        );
+      }
+      await c.query(
+        'UPDATE sync_runs SET subscriptions_status = $2, subscription_count = $3 WHERE id = $1',
+        [run.id, result.status, 'subscriptions' in result ? subscriptions.length : null],
+      );
+    });
   }
 
   /**
@@ -524,7 +628,11 @@ export class InventorySyncEngine {
 
   private async saveLicenses(run: ClaimedRun, skus: Sku[]): Promise<void> {
     await withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
-      await this.checkpoint(c, run, { stage: 'USERS', nextLink: null, skuCount: skus.length });
+      await this.checkpoint(c, run, {
+        stage: 'SUBSCRIPTIONS',
+        nextLink: null,
+        skuCount: skus.length,
+      });
       await c.query(
         `INSERT INTO tenant_skus (id, organization_id, connection_id, sync_run_id, sku_id,
            sku_part_number, applies_to, capability_status, enabled_units, warning_units,

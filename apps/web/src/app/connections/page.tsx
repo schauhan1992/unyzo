@@ -222,6 +222,14 @@ export default async function ConnectionsPage({
                           </span>
                         </>
                       ) : null}
+                      {connection.subscriptionsStatus === 'PERMISSION_MISSING' ? (
+                        <>
+                          <br />
+                          <span className="muted">
+                            Subscriptions need Organization.Read.All: update permissions to add it.
+                          </span>
+                        </>
+                      ) : null}
                     </td>
                     <td>
                       <div className="inline-actions">
@@ -234,7 +242,8 @@ export default async function ConnectionsPage({
                         ) : null}
                         {canConnect &&
                         (connection.status !== 'ACTIVE' ||
-                          connection.activityStatus === 'PERMISSION_MISSING') ? (
+                          connection.activityStatus === 'PERMISSION_MISSING' ||
+                          connection.subscriptionsStatus === 'PERMISSION_MISSING') ? (
                           // Consent again: also how a connection gets permissions added since.
                           <form action={startMicrosoftConnection}>
                             <button type="submit">

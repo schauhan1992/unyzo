@@ -16,8 +16,18 @@ export const INVENTORY_PERMISSIONS = ['LicenseAssignment.Read.All', 'User.Read.A
  */
 export const ACTIVITY_PERMISSION = 'Reports.Read.All';
 
+/**
+ * Optional: subscriptions and their renewal dates (plan D10). Without it, inventory still works, and
+ * subscriptions are reported as missing a permission.
+ */
+export const SUBSCRIPTIONS_PERMISSION = 'Organization.Read.All';
+
 /** Everything the inventory app registration should request. */
-export const REQUESTED_PERMISSIONS = [...INVENTORY_PERMISSIONS, ACTIVITY_PERMISSION] as const;
+export const REQUESTED_PERMISSIONS = [
+  ...INVENTORY_PERMISSIONS,
+  ACTIVITY_PERMISSION,
+  SUBSCRIPTIONS_PERMISSION,
+] as const;
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
