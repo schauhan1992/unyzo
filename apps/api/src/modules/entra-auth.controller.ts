@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Inject, Logger, Post } from '@nestjs/common';
+import { Body, Controller, Inject, Logger } from '@nestjs/common';
 import {
   buildAuthorizeUrl,
   deriveFlowValues,
@@ -15,25 +15,20 @@ import { externalIdentities, users } from '@unyzo/database';
 import { withIdentityLookupTransaction, withUserTransaction } from '@unyzo/tenancy';
 import { and, eq } from 'drizzle-orm';
 import type pg from 'pg';
-import { z } from 'zod';
+import { routes } from '@unyzo/contracts';
+import type { z } from 'zod';
 import type { ApiConfig } from '../config.js';
-import { Public } from '../http/access.js';
+import { Contract } from '../http/contract.js';
 import { ApiError } from '../http/errors.js';
 import { CorrelationId } from '../http/request.js';
 import { ZodPipe } from '../http/zod.pipe.js';
 import { API_CONFIG, ENTRA_FETCH, PG_POOL } from '../tokens.js';
 import { SessionsService } from './sessions.service.js';
 
-const callbackBody = z.strictObject({
-  code: z.string().min(1).max(8192),
-  state: z.string().min(1).max(200),
-  flowSecret: z.string().min(1).max(200),
-});
-
 export const ENTRA_CALLBACK_PATH = '/auth/callback';
 
 /** Registered only when AUTH_PROVIDER=entra. */
-@Controller('v1/auth/entra')
+@Controller()
 export class EntraAuthController {
   private readonly logger = new Logger('EntraAuth');
   private readonly keys: EntraKeyStore;
@@ -57,19 +52,15 @@ export class EntraAuthController {
   }
 
   /** The caller keeps flowSecret in a browser-bound cookie and returns it at the callback. */
-  @Public()
-  @Post('start')
-  @HttpCode(200)
+  @Contract(routes.entraStart)
   start(): { authorizeUrl: string; flowSecret: string } {
     const flowSecret = newFlowSecret();
     return { authorizeUrl: buildAuthorizeUrl(this.entra, flowSecret), flowSecret };
   }
 
-  @Public()
-  @Post('callback')
-  @HttpCode(200)
+  @Contract(routes.entraCallback)
   async callback(
-    @Body(new ZodPipe(callbackBody)) body: z.output<typeof callbackBody>,
+    @Body(new ZodPipe(routes.entraCallback.body)) body: z.output<typeof routes.entraCallback.body>,
     @CorrelationId() correlationId: string,
   ): Promise<{ sessionToken: string; expiresAt: string }> {
     const invalidFlow = new ApiError(

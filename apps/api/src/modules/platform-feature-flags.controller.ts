@@ -1,68 +1,51 @@
-import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Put } from '@nestjs/common';
-import { ORGANIZATION_TYPES } from '@unyzo/database';
-import { FEATURE_FLAG_KEYS } from '@unyzo/feature-flags';
-import { z } from 'zod';
-import { RequirePlatformPermission } from '../http/access.js';
+import { Body, Controller, Inject, Param } from '@nestjs/common';
+import { routes } from '@unyzo/contracts';
+import type { z } from 'zod';
+import { Contract } from '../http/contract.js';
 import { CorrelationId, CurrentActor, type Actor } from '../http/request.js';
 import { ZodPipe } from '../http/zod.pipe.js';
 import { FeatureFlagsService } from './feature-flags.service.js';
 
-const flagKey = z.enum(FEATURE_FLAG_KEYS);
-const setDefault = z.strictObject({ enabled: z.boolean() });
-const setOverride = z.discriminatedUnion('targetType', [
-  z.strictObject({
-    targetType: z.literal('ORGANIZATION'),
-    targetValue: z.uuid().toLowerCase(),
-    enabled: z.boolean(),
-  }),
-  z.strictObject({
-    targetType: z.literal('COUNTRY'),
-    targetValue: z.string().regex(/^[A-Z]{2}$/),
-    enabled: z.boolean(),
-  }),
-  z.strictObject({
-    targetType: z.literal('ORGANIZATION_TYPE'),
-    targetValue: z.enum(ORGANIZATION_TYPES),
-    enabled: z.boolean(),
-  }),
-]);
+const { setFeatureFlagDefault, setFeatureFlagOverride, removeFeatureFlagOverride } = routes;
+type FlagKey = z.output<typeof setFeatureFlagDefault.params.key>;
 
-@Controller('v1/platform/feature-flags')
-@RequirePlatformPermission('platform.feature.manage')
+/** Every route here requires the platform permission, enforced through its contract. */
+@Controller()
 export class PlatformFeatureFlagsController {
   constructor(@Inject(FeatureFlagsService) private readonly flags: FeatureFlagsService) {}
 
-  @Get()
+  @Contract(routes.listFeatureFlags)
   async list(@CurrentActor() actor: Actor) {
     return { data: await this.flags.list(actor.userId) };
   }
 
-  @Put(':key')
+  @Contract(setFeatureFlagDefault)
   setDefault(
     @CurrentActor() actor: Actor,
-    @Param('key', new ZodPipe(flagKey)) key: z.output<typeof flagKey>,
-    @Body(new ZodPipe(setDefault)) body: z.output<typeof setDefault>,
+    @Param('key', new ZodPipe(setFeatureFlagDefault.params.key)) key: FlagKey,
+    @Body(new ZodPipe(setFeatureFlagDefault.body))
+    body: z.output<typeof setFeatureFlagDefault.body>,
     @CorrelationId() correlationId: string,
   ) {
     return this.flags.setDefault(actor.userId, key, body.enabled, correlationId);
   }
 
-  @Put(':key/overrides')
+  @Contract(setFeatureFlagOverride)
   setOverride(
     @CurrentActor() actor: Actor,
-    @Param('key', new ZodPipe(flagKey)) key: z.output<typeof flagKey>,
-    @Body(new ZodPipe(setOverride)) body: z.output<typeof setOverride>,
+    @Param('key', new ZodPipe(setFeatureFlagOverride.params.key)) key: FlagKey,
+    @Body(new ZodPipe(setFeatureFlagOverride.body))
+    body: z.output<typeof setFeatureFlagOverride.body>,
     @CorrelationId() correlationId: string,
   ) {
     return this.flags.setOverride(actor.userId, key, body, correlationId);
   }
 
-  @Delete(':key/overrides/:id')
-  @HttpCode(204)
+  @Contract(removeFeatureFlagOverride)
   removeOverride(
     @CurrentActor() actor: Actor,
-    @Param('key', new ZodPipe(flagKey)) key: z.output<typeof flagKey>,
-    @Param('id', new ZodPipe(z.uuid())) id: string,
+    @Param('key', new ZodPipe(removeFeatureFlagOverride.params.key)) key: FlagKey,
+    @Param('id', new ZodPipe(removeFeatureFlagOverride.params.id)) id: string,
     @CorrelationId() correlationId: string,
   ) {
     return this.flags.removeOverride(actor.userId, key, id, correlationId);

@@ -1,12 +1,14 @@
-import { Controller, Get, HttpCode, Inject, Post, Req } from '@nestjs/common';
+import { Controller, Inject, Req } from '@nestjs/common';
 import { buildLogoutUrl } from '@unyzo/auth';
+import { routes } from '@unyzo/contracts';
 import type { ApiConfig } from '../config.js';
-import { AuthenticatedOnly, bearerToken, Public } from '../http/access.js';
+import { bearerToken } from '../http/access.js';
+import { Contract } from '../http/contract.js';
 import type { UnyzoRequest } from '../http/request.js';
 import { API_CONFIG } from '../tokens.js';
 import { SessionsService } from './sessions.service.js';
 
-@Controller('v1/auth')
+@Controller()
 export class AuthController {
   constructor(
     @Inject(API_CONFIG) private readonly config: ApiConfig,
@@ -14,15 +16,12 @@ export class AuthController {
   ) {}
 
   /** Tells the sign-in page which method to offer. */
-  @Public()
-  @Get('options')
+  @Contract(routes.authOptions)
   options(): { provider: ApiConfig['AUTH_PROVIDER'] } {
     return { provider: this.config.AUTH_PROVIDER };
   }
 
-  @AuthenticatedOnly()
-  @Post('sign-out')
-  @HttpCode(200)
+  @Contract(routes.signOut)
   async signOut(@Req() request: UnyzoRequest): Promise<{ logoutUrl: string | null }> {
     if (this.config.AUTH_PROVIDER !== 'entra') return { logoutUrl: null };
     const token = bearerToken(request);

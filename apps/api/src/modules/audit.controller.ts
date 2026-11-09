@@ -1,19 +1,15 @@
-import { Controller, Get, Inject, Query } from '@nestjs/common';
+import { Controller, Inject, Query } from '@nestjs/common';
+import { routes } from '@unyzo/contracts';
 import { auditEvents } from '@unyzo/database';
 import { isUuid, withTenantTransaction, type TrustedTenantContext } from '@unyzo/tenancy';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type pg from 'pg';
-import { z } from 'zod';
-import { RequirePermission } from '../http/access.js';
+import type { z } from 'zod';
+import { Contract } from '../http/contract.js';
 import { ApiError } from '../http/errors.js';
 import { CurrentTenant } from '../http/request.js';
 import { ZodPipe } from '../http/zod.pipe.js';
 import { PG_POOL } from '../tokens.js';
-
-const listQuery = z.strictObject({
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  cursor: z.string().max(200).optional(),
-});
 
 interface Cursor {
   occurredAt: string;
@@ -35,15 +31,15 @@ function decodeCursor(value: string): Cursor {
   return { occurredAt, id };
 }
 
-@Controller('v1/audit-events')
+@Controller()
 export class AuditController {
   constructor(@Inject(PG_POOL) private readonly pool: pg.Pool) {}
 
-  @RequirePermission('audit.read')
-  @Get()
+  @Contract(routes.listAuditEvents)
   list(
     @CurrentTenant() tenant: TrustedTenantContext,
-    @Query(new ZodPipe(listQuery)) query: z.output<typeof listQuery>,
+    @Query(new ZodPipe(routes.listAuditEvents.query))
+    query: z.output<typeof routes.listAuditEvents.query>,
   ) {
     const cursor = query.cursor ? decodeCursor(query.cursor) : undefined;
     return withTenantTransaction(this.pool, tenant, async (db) => {

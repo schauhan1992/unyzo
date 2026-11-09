@@ -214,6 +214,9 @@ importers:
       '@unyzo/authorization':
         specifier: workspace:*
         version: link:../../packages/authorization
+      '@unyzo/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@unyzo/database':
         specifier: workspace:*
         version: link:../../database
@@ -336,6 +339,25 @@ importers:
 
   packages/authorization: {}
 
+  packages/contracts:
+    dependencies:
+      '@unyzo/authorization':
+        specifier: workspace:*
+        version: link:../authorization
+      '@unyzo/database':
+        specifier: workspace:*
+        version: link:../../database
+      '@unyzo/feature-flags':
+        specifier: workspace:*
+        version: link:../feature-flags
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   packages/feature-flags: {}
 
   packages/outbox:
@@ -396,6 +418,9 @@ importers:
       '@unyzo/authorization':
         specifier: workspace:*
         version: link:../packages/authorization
+      '@unyzo/contracts':
+        specifier: workspace:*
+        version: link:../packages/contracts
       '@unyzo/database':
         specifier: workspace:*
         version: link:../database
@@ -417,9 +442,15 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
       supertest:
         specifier: ^7.3.1
         version: 7.3.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/pg':
         specifier: ^8.23.1

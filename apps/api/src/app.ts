@@ -6,13 +6,14 @@ import {
   Module,
   type OnModuleDestroy,
 } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD, NestFactory } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DevAuthProvider, type AuthProvider, type FetchLike } from '@unyzo/auth';
 import { assertRlsEnforceable } from '@unyzo/tenancy';
 import pg from 'pg';
 import type { ApiConfig } from './config.js';
 import { AccessGuard } from './http/access.js';
+import { ResponseContractInterceptor } from './http/contract.js';
 import { ApiExceptionFilter } from './http/errors.js';
 import { correlationMiddleware } from './http/request.js';
 import { AuditController } from './modules/audit.controller.js';
@@ -41,21 +42,32 @@ class PoolLifecycle implements OnModuleDestroy {
   }
 }
 
+const SHARED_CONTROLLERS = [
+  HealthController,
+  AuthController,
+  MeController,
+  OrganizationsController,
+  AuditController,
+  PlatformFeatureFlagsController,
+];
+
+/** Every controller the API can register, for the contract coverage test. */
+export const ALL_CONTROLLERS = [...SHARED_CONTROLLERS, DevAuthController, EntraAuthController];
+
 @Module({})
 class AppModule {
   static forRoot(config: ApiConfig, overrides: AppOverrides): DynamicModule {
     return {
       module: AppModule,
       controllers: [
-        HealthController,
-        AuthController,
-        MeController,
-        OrganizationsController,
-        AuditController,
-        PlatformFeatureFlagsController,
+        ...SHARED_CONTROLLERS,
         config.AUTH_PROVIDER === 'dev' ? DevAuthController : EntraAuthController,
       ],
       providers: [
+        // Production skips response checking. Tests and development run it on every response.
+        ...(config.NODE_ENV === 'production'
+          ? []
+          : [{ provide: APP_INTERCEPTOR, useClass: ResponseContractInterceptor }]),
         { provide: API_CONFIG, useValue: config },
         {
           provide: AUTH_PROVIDER,

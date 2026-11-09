@@ -1,16 +1,18 @@
-import { Controller, Get, Inject, Res } from '@nestjs/common';
+import { Controller, Inject, Res } from '@nestjs/common';
+import { routes } from '@unyzo/contracts';
 import type { Response } from 'express';
 import type pg from 'pg';
-import { Public } from '../http/access.js';
+import { Contract } from '../http/contract.js';
 import { PG_POOL } from '../tokens.js';
 
-@Controller('v1/health')
+@Controller()
 export class HealthController {
   constructor(@Inject(PG_POOL) private readonly pool: pg.Pool) {}
 
-  @Public()
-  @Get()
-  async health(@Res({ passthrough: true }) response: Response): Promise<{ status: string }> {
+  @Contract(routes.health)
+  async health(
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ status: 'ok' | 'degraded' }> {
     try {
       await this.pool.query('SELECT 1');
       return { status: 'ok' };

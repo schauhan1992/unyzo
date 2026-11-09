@@ -113,9 +113,11 @@ packages/auth           Microsoft Entra sign-in and local development tokens
 packages/auditing       Audit event writers
 packages/feature-flags  Flag list and evaluation
 packages/outbox         Transactional outbox and dispatcher
+packages/contracts      Route contracts and OpenAPI generation
 database              SQL migrations, seeds and typed schema
 tests                 Unit, integration and security tests
 docs/adr              Architecture decisions
+docs/api              Generated OpenAPI document
 ```
 
 Start with [ADR-002](docs/adr/ADR-002-tenancy-and-rls.md) to understand how tenant isolation works.
@@ -132,6 +134,6 @@ The following are not built yet:
 - **Reliability:** idempotency keys on organization creation, and rate limiting. The outbox works but
   has no event types yet, no view or alert for dead events, and no worker health check.
 - **Product controls:** invitations and registration. Feature flags work, but the platform audit log has no screen yet, and only `public_enrollment` gates anything today.
-- **API contract:** OpenAPI generation and its drift check (PRD 11.2).
+- **API contract:** the web app does not yet use generated client types, and the OpenAPI document is not checked by a full validator.
 - **Partner access:** grants exist as data, but they are never evaluated, so partners are always
   denied (UNY-031).

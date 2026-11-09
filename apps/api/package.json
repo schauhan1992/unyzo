@@ -21,6 +21,7 @@
     "@unyzo/auditing": "workspace:*",
     "@unyzo/auth": "workspace:*",
     "@unyzo/authorization": "workspace:*",
+    "@unyzo/contracts": "workspace:*",
     "@unyzo/database": "workspace:*",
     "@unyzo/feature-flags": "workspace:*",
     "@unyzo/tenancy": "workspace:*",

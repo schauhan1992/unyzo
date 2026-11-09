@@ -1,18 +1,19 @@
-import { Controller, Get, Inject } from '@nestjs/common';
+import { Controller, Inject } from '@nestjs/common';
+import { routes } from '@unyzo/contracts';
 import { organizationMembers, organizations, users } from '@unyzo/database';
 import { withUserTransaction } from '@unyzo/tenancy';
 import { and, asc, eq } from 'drizzle-orm';
 import type pg from 'pg';
-import { AuthenticatedOnly, loadPlatformPermissions } from '../http/access.js';
+import { loadPlatformPermissions } from '../http/access.js';
+import { Contract } from '../http/contract.js';
 import { CurrentActor, type Actor } from '../http/request.js';
 import { PG_POOL } from '../tokens.js';
 
-@Controller('v1/me')
+@Controller()
 export class MeController {
   constructor(@Inject(PG_POOL) private readonly pool: pg.Pool) {}
 
-  @AuthenticatedOnly()
-  @Get()
+  @Contract(routes.me)
   async me(@CurrentActor() actor: Actor) {
     const platformPermissions = await loadPlatformPermissions(this.pool, actor.userId);
     const profile = await withUserTransaction(this.pool, actor.userId, async (db) => {

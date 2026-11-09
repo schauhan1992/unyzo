@@ -41,6 +41,8 @@ jobs:
         run: pnpm lint
       - name: Typecheck
         run: pnpm typecheck
+      - name: OpenAPI document matches the route contracts
+        run: pnpm openapi:check
       - name: Build
         run: pnpm build
       - name: Migrate a fresh database

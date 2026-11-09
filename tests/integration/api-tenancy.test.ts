@@ -1,5 +1,6 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createApp } from '@unyzo/api';
+import { errorResponse } from '@unyzo/contracts';
 import { DevAuthProvider } from '@unyzo/auth';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -572,5 +573,22 @@ describe('startup safety', () => {
 
   it('only issues dev tokens for seeded synthetic users', async () => {
     await api().post('/v1/dev-auth/token').send({ subject: acmeOwner.subject }).expect(400);
+  });
+});
+
+describe('error responses match the documented Error schema', () => {
+  it.each([
+    ['unauthenticated', () => api().get('/v1/me'), 401],
+    ['missing organization', () => api().get('/v1/organizations/current').set(as(acmeOwner)), 400],
+    ['forbidden', () => api().get('/v1/organizations/current').set(as(northwindOwner, acme)), 403],
+    ['not found', () => api().get('/v1/nowhere').set(as(acmeOwner)), 404],
+    [
+      'invalid input',
+      () => api().get('/v1/audit-events').query({ limit: 0 }).set(as(acmeAuditor, acme)),
+      400,
+    ],
+  ])('%s', async (_name, call, status) => {
+    const response = await call().expect(status);
+    expect(errorResponse.safeParse(response.body).success).toBe(true);
   });
 });

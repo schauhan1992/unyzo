@@ -8,6 +8,7 @@
     { "path": "../packages/auditing" },
     { "path": "../packages/auth" },
     { "path": "../packages/authorization" },
+    { "path": "../packages/contracts" },
     { "path": "../packages/feature-flags" },
     { "path": "../packages/outbox" },
     { "path": "../packages/tenancy" }

@@ -16,6 +16,8 @@
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:coverage": "vitest run --coverage",
+    "openapi:generate": "pnpm --filter @unyzo/contracts openapi:generate",
+    "openapi:check": "pnpm --filter @unyzo/contracts openapi:check",
     "db:up": "docker compose up -d --wait postgres",
     "db:down": "docker compose down",
     "db:bootstrap": "pnpm --filter @unyzo/database bootstrap",

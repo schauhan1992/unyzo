@@ -4,11 +4,11 @@ import {
   Inject,
   Injectable,
   Logger,
-  SetMetadata,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { recordDenied, recordPlatformDenied } from '@unyzo/auditing';
 import type { AuthProvider } from '@unyzo/auth';
+import type { Access } from '@unyzo/contracts';
 import {
   hasPermission,
   organizationPermissionsForRoles,
@@ -37,26 +37,10 @@ import { AUTH_PROVIDER, PG_POOL } from '../tokens.js';
 import { ApiError } from './errors.js';
 import type { Actor, UnyzoRequest } from './request.js';
 
-type AccessPolicy =
-  | { kind: 'public' }
-  | { kind: 'authenticated' }
-  | { kind: 'permission'; permission: Permission }
-  | { kind: 'platform'; permission: Permission };
+/** Set from each route's contract (see contract.ts). A route without one is denied. */
+type AccessPolicy = Access;
 
-const POLICY_KEY = 'unyzo:access-policy';
-
-export const Public = () => SetMetadata(POLICY_KEY, { kind: 'public' } satisfies AccessPolicy);
-
-/** Any signed-in user, with no selected organization. Data stays limited to the user's own. */
-export const AuthenticatedOnly = () =>
-  SetMetadata(POLICY_KEY, { kind: 'authenticated' } satisfies AccessPolicy);
-
-export const RequirePermission = (permission: Permission) =>
-  SetMetadata(POLICY_KEY, { kind: 'permission', permission } satisfies AccessPolicy);
-
-/** Platform routes never use an organization, and platform roles give no tenant access (ADR-005). */
-export const RequirePlatformPermission = (permission: Permission) =>
-  SetMetadata(POLICY_KEY, { kind: 'platform', permission } satisfies AccessPolicy);
+export const POLICY_KEY = 'unyzo:access-policy';
 
 /** The platform permissions a user holds. Reads the database, so removal applies immediately. */
 export function loadPlatformPermissions(pool: pg.Pool, userId: string): Promise<Set<Permission>> {
