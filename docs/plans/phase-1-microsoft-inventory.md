@@ -1,7 +1,9 @@
 # Phase 1 plan: Microsoft 365 connection and license inventory
 
 - **Status:** Approved by the owner on 2026-11-09, with decisions D1 to D4 confirmed (section 10).
-  Slices 1 to 4 and CSV export (D8) are built (ADR-009 to ADR-013). Slice 5, the live session, is not.
+  Slices 1 to 5 and CSV export (D8) are done. The live session ran on 2026-11-09 against a test tenant
+  with no licenses, so license and group checks still need a licensed tenant
+  (`docs/runbooks/microsoft-inventory-setup.md`).
 - **Date:** 2026-11-09
 - **PRD scope:** UNY-011 to UNY-020 (Section 10, Phase 1), with Sections 3.1, 5, 6, 6.1, 6.2, 6.3 and
   11 (AT-005 to AT-009)
@@ -64,9 +66,19 @@ app credential**. So:
 ### Sign-in and inventory: same app or separate apps (decision D5)
 
 Phase 0 sign-in uses an Entra app that only signs users in. Reading inventory needs the two
-application permissions above. Either one app registration does both, or there are two, so that
-signing in never shows customers a consent request for directory data. The recommendation is **two
-apps**, because it keeps sign-in consent minimal for every user.
+application permissions above. One app registration could do both:
+Unyzo only needs the same client ID in both settings. The recommendation is **two apps**, confirmed
+on 2026-11-09, because:
+
+- **Separate revocation:** a customer can remove data access by deleting the inventory app, and their
+  users can still sign in. With one app, removing access also stops sign-in.
+- **Smaller blast radius:** the inventory credential can read every connected tenant's users and
+  licenses. Kept apart from the sign-in credential, it can be held only where syncs run (UNY-007).
+- **Clearer review:** a customer's admin sees a sign-in app that asks for nothing, and an inventory
+  app that asks for exactly two read-only permissions.
+
+(An earlier version of this plan said one app would show users a directory consent prompt at sign-in.
+It wouldn't: sign-in asks only for the scopes it requests.)
 
 ### Data model (one numbered migration per slice)
 
@@ -184,7 +196,7 @@ unless the owner changes them.
 | D2  | Who can connect a tenant?                                                | **Only a user signed in with an account from that same tenant,** who also has `connection.authorize` in the Unyzo organization. This blocks the tenant-swap attack in section 4. |
 | D3  | Show group names for inherited licenses?                                 | **Group IDs only for now.** Names need an extra read permission (group read access) that every customer would have to approve. Revisit in Phase 2.                               |
 | D4  | Show the tenant's own display name and domains?                          | **No.** This needs `Organization.Read.All`. Use the Unyzo organization's name for now.                                                                                           |
-| D5  | Separate Entra apps for sign-in and inventory?                           | **Yes, two apps.** Signing in then never asks for directory permissions.                                                                                                         |
+| D5  | Separate Entra apps for sign-in and inventory?                           | **Yes, two apps.** Separate revocation, a smaller blast radius and clearer review (section 3).                                                                                   |
 | D6  | How often to sync automatically?                                         | **Daily, plus "Sync now".** Increase later if customers need fresher data.                                                                                                       |
 | D7  | What happens to synced data after a disconnect?                          | **Kept for 30 days, clearly marked, then deleted.** Confirmed by the owner on 2026-11-09. The same applies when access is removed in Microsoft (ADR-012).                        |
 | D8  | Filters and exports in slice 4?                                          | **Search and filters in slice 4; CSV export in its own slice afterwards.** Confirmed by the owner on 2026-11-09.                                                                 |

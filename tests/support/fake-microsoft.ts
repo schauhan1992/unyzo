@@ -23,6 +23,12 @@ interface FakeTenant {
 export class FakeMicrosoft {
   readonly tenants = new Map<string, FakeTenant>();
   private readonly tokenTenants = new Map<string, string>();
+  private readonly tokenPermissions = new Map<string, Set<Permission>>();
+  /**
+   * The next token is issued without the tenant's permissions, as Microsoft does for a few minutes
+   * after an admin approves them.
+   */
+  permissionsLag = false;
   /** Graph responses to send before normal handling, such as throttling. */
   readonly queued: (() => Response | Promise<Response>)[] = [];
   tokenEndpointDown = false;
@@ -100,6 +106,12 @@ export class FakeMicrosoft {
     }
     const token = `fake-graph-token-${randomUUID()}`;
     this.tokenTenants.set(token, tenantId);
+    // Like the token's roles claim: fixed when the token is issued.
+    this.tokenPermissions.set(
+      token,
+      new Set(this.permissionsLag ? [] : (this.tenants.get(tenantId)?.permissions ?? [])),
+    );
+    this.permissionsLag = false;
     return Response.json({ token_type: 'Bearer', expires_in: 3599, access_token: token });
   }
 
@@ -123,7 +135,8 @@ export class FakeMicrosoft {
         ? 'User.Read.All'
         : null;
     if (!needs) return Response.json({ error: { code: 'NotFound' } }, { status: 404 });
-    if (!tenant.permissions.has(needs)) {
+    const granted = this.tokenPermissions.get(authorization.replace(/^Bearer /, ''));
+    if (!tenant.permissions.has(needs) || !granted?.has(needs)) {
       return Response.json({ error: { code: 'Authorization_RequestDenied' } }, { status: 403 });
     }
     if (needs === 'LicenseAssignment.Read.All') return Response.json({ value: tenant.skus });

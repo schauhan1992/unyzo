@@ -233,6 +233,10 @@ export class ConnectionsService {
       throw new ApiError(502, 'MICROSOFT_UNAVAILABLE', 'Microsoft 365 could not be reached');
     }
     if (missing) {
+      // The permission's name only: it says what to fix, and nothing about the tenant.
+      this.logger.warn(
+        `Tenant verification: permission not granted missing=${missing} correlationId=${correlationId}`,
+      );
       throw new ApiError(
         400,
         'MISSING_PERMISSIONS',

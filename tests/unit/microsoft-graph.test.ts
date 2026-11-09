@@ -116,6 +116,19 @@ describe('GraphClient', () => {
     await expect(client.get(TENANT, '/users')).rejects.toMatchObject({ kind: 'not_consented' });
   });
 
+  it('gets a fresh token once after a 403, for permissions approved after the last token', async () => {
+    // Microsoft issued the cached token before the new permissions reached it.
+    microsoft.permissionsLag = true;
+    await expect(verifyInventoryAccess(client, TENANT)).resolves.toEqual({ missing: null });
+    expect(microsoft.tokenRequests).toBe(2);
+
+    // A permission that really is missing is still reported, after one fresh token.
+    microsoft.consent(TENANT, ['User.Read.All']);
+    await expect(verifyInventoryAccess(client, TENANT)).resolves.toEqual({
+      missing: 'LicenseAssignment.Read.All',
+    });
+  });
+
   it('classifies token failures without exposing Microsoft’s message', async () => {
     microsoft.revoke(TENANT);
     const error = await client.get(TENANT, '/users').catch((e: unknown) => e);
