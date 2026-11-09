@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { MicrosoftError, type GraphClient } from '@unyzo/microsoft-graph';
+import { MicrosoftError, pathFromNextLink, type GraphClient } from '@unyzo/microsoft-graph';
 import { withSystemTenantTransaction } from '@unyzo/tenancy';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -43,9 +43,12 @@ export async function queueSync(
   return id;
 }
 
+/** Microsoft IDs are GUIDs, but not always RFC 4122 versions, so they're checked as plain GUIDs. */
+const guid = z.guid().transform((value) => value.toLowerCase());
+
 /** The documented subscribedSku shape, keeping only what the inventory stores. */
 const subscribedSku = z.object({
-  skuId: z.uuid(),
+  skuId: guid,
   skuPartNumber: z.string().min(1).max(200),
   appliesTo: z.string().max(40),
   capabilityStatus: z.string().max(40),
@@ -61,6 +64,84 @@ const subscribedSkus = z.object({ value: z.array(subscribedSku) });
 type Sku = z.output<typeof subscribedSku>;
 
 const SKU_FIELDS = 'skuId,skuPartNumber,appliesTo,capabilityStatus,consumedUnits,prepaidUnits';
+
+/** The documented user shape, keeping only identity, status and licenses. */
+const graphUser = z.object({
+  id: guid,
+  userPrincipalName: z.string().min(1).max(1024),
+  displayName: z
+    .string()
+    .nullish()
+    .transform((value) => (value ? value.slice(0, 256) : null)),
+  accountEnabled: z.boolean().nullish(),
+  assignedLicenses: z
+    .array(z.object({ skuId: guid, disabledPlans: z.array(guid).nullish() }))
+    .nullish(),
+  licenseAssignmentStates: z
+    .array(
+      z.object({
+        skuId: guid,
+        assignedByGroup: guid.nullish(),
+        state: z.string().max(40).nullish(),
+        error: z.string().max(80).nullish(),
+        disabledPlans: z.array(guid).nullish(),
+      }),
+    )
+    .nullish(),
+});
+const usersPage = z.object({
+  value: z.array(graphUser),
+  '@odata.nextLink': z.string().optional(),
+});
+export type GraphUser = z.output<typeof graphUser>;
+
+const USER_FIELDS =
+  'id,userPrincipalName,displayName,accountEnabled,assignedLicenses,licenseAssignmentStates';
+/** Graph's largest page for users. */
+export const USERS_FIRST_PAGE = `/users?$select=${USER_FIELDS}&$top=999`;
+
+export interface Assignment {
+  userObjectId: string;
+  skuId: string;
+  /** Null for a direct assignment, otherwise the group it's inherited from (AT-009). */
+  assignedByGroup: string | null;
+  state: string | null;
+  errorCode: string | null;
+  disabledPlans: string[];
+}
+
+/**
+ * One row per user, license and source. `licenseAssignmentStates` says whether each license is direct
+ * or inherited. A license that appears only in `assignedLicenses` is recorded as direct.
+ */
+export function assignmentsOf(user: GraphUser): Assignment[] {
+  const rows = new Map<string, Assignment>();
+  for (const state of user.licenseAssignmentStates ?? []) {
+    const group = state.assignedByGroup ?? null;
+    rows.set(`${state.skuId}|${group ?? ''}`, {
+      userObjectId: user.id,
+      skuId: state.skuId,
+      assignedByGroup: group,
+      state: state.state ?? null,
+      errorCode: state.error && state.error !== 'None' ? state.error : null,
+      disabledPlans: [...new Set(state.disabledPlans ?? [])],
+    });
+  }
+  const covered = new Set([...rows.values()].map((row) => row.skuId));
+  for (const license of user.assignedLicenses ?? []) {
+    if (covered.has(license.skuId)) continue;
+    covered.add(license.skuId);
+    rows.set(`${license.skuId}|`, {
+      userObjectId: user.id,
+      skuId: license.skuId,
+      assignedByGroup: null,
+      state: null,
+      errorCode: null,
+      disabledPlans: [...new Set(license.disabledPlans ?? [])],
+    });
+  }
+  return [...rows.values()];
+}
 
 export interface ClaimedRun {
   id: string;
@@ -84,7 +165,11 @@ export interface SyncEngineOptions {
   leaseMs?: number;
   maxAttempts?: number;
   retryBaseMs?: number;
+  /** Stops a run whose user pages never end. 1,000 pages is about a million users. */
+  maxPages?: number;
 }
+
+type Stage = 'LICENSES' | 'USERS' | 'FINALIZING';
 
 /** A run's outcome, written together with any connection change, while it still holds its claim. */
 class StaleClaim extends Error {}
@@ -96,12 +181,14 @@ export class InventorySyncEngine {
   private readonly leaseMs: number;
   private readonly maxAttempts: number;
   private readonly retryBaseMs: number;
+  private readonly maxPages: number;
 
   constructor(private readonly options: SyncEngineOptions) {
     this.batchSize = options.batchSize ?? 5;
     this.leaseMs = options.leaseMs ?? 5 * 60_000;
     this.maxAttempts = options.maxAttempts ?? 5;
     this.retryBaseMs = options.retryBaseMs ?? 60_000;
+    this.maxPages = options.maxPages ?? 1_000;
   }
 
   /** Claims due runs, including running ones whose worker's lease has expired (AT-020). */
@@ -137,38 +224,205 @@ export class InventorySyncEngine {
     }));
   }
 
+  /**
+   * Runs the stages from wherever the run stopped (ADR-011): licenses, then users one page at a time,
+   * then finalizing. Each step commits with the next step's checkpoint, so a crash or a retry
+   * resumes there, and a repeated page adds nothing twice.
+   */
   async process(run: ClaimedRun): Promise<RunOutcome> {
-    const connection = await withSystemTenantTransaction(
-      this.options.appPool,
-      run.organizationId,
-      async (_db, client) => {
-        const { rows } = await client.query<{
-          external_tenant_id: string;
-          status: ConnectionStatus;
-        }>('SELECT external_tenant_id, status FROM provider_connections WHERE id = $1', [
-          run.connectionId,
-        ]);
-        return rows[0];
-      },
-    );
-    if (!connection || (connection.status !== 'ACTIVE' && connection.status !== 'DEGRADED')) {
+    const state = await this.readState(run);
+    if (!state || (state.status !== 'ACTIVE' && state.status !== 'DEGRADED')) {
       return this.finish(run, { status: 'CANCELLED', errorCode: 'CONNECTION_INACTIVE' });
     }
+    const tenantId = state.external_tenant_id;
+    let stage = state.stage;
+    let nextLink = state.next_link;
+    let pages = state.pages_fetched;
 
-    let skus: Sku[];
     try {
-      const body = await this.options.graph.get<unknown>(
-        connection.external_tenant_id,
-        `/subscribedSkus?$select=${SKU_FIELDS}`,
-      );
-      const parsed = subscribedSkus.safeParse(body);
-      if (!parsed.success) throw new MicrosoftError('invalid_response');
-      skus = parsed.data.value;
+      if (stage === 'LICENSES') {
+        const body = await this.options.graph.get<unknown>(
+          tenantId,
+          `/subscribedSkus?$select=${SKU_FIELDS}`,
+        );
+        const parsed = subscribedSkus.safeParse(body);
+        if (!parsed.success) throw new MicrosoftError('invalid_response');
+        await this.saveLicenses(run, parsed.data.value);
+        stage = 'USERS';
+        nextLink = null;
+      }
+      while (stage === 'USERS') {
+        if (pages >= this.maxPages) throw new MicrosoftError('invalid_response');
+        const path = nextLink ? pathFromNextLink(nextLink, '/users') : USERS_FIRST_PAGE;
+        const parsed = usersPage.safeParse(await this.options.graph.get<unknown>(tenantId, path));
+        if (!parsed.success) throw new MicrosoftError('invalid_response');
+        const following = parsed.data['@odata.nextLink'] ?? null;
+        // Validated before it is stored, so a bad link fails this page rather than a later attempt.
+        if (following) pathFromNextLink(following, '/users');
+        await this.saveUsersPage(run, parsed.data.value, following);
+        pages += 1;
+        nextLink = following;
+        if (!following) stage = 'FINALIZING';
+      }
     } catch (error) {
+      if (error instanceof StaleClaim) return 'stale';
+      if (error instanceof ConnectionInactive) {
+        return this.finish(run, { status: 'CANCELLED', errorCode: 'CONNECTION_INACTIVE' });
+      }
       if (!(error instanceof MicrosoftError)) throw error;
       return this.handleFailure(run, error);
     }
-    return this.complete(run, skus);
+    return this.complete(run);
+  }
+
+  private async readState(run: ClaimedRun) {
+    return withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
+      const { rows } = await c.query<{
+        external_tenant_id: string;
+        status: ConnectionStatus;
+        stage: Stage;
+        next_link: string | null;
+        pages_fetched: number;
+      }>(
+        `SELECT c.external_tenant_id, c.status, r.stage, r.next_link, r.pages_fetched
+         FROM provider_connections c JOIN sync_runs r ON r.connection_id = c.id
+         WHERE c.id = $1 AND r.id = $2`,
+        [run.connectionId, run.id],
+      );
+      return rows[0];
+    });
+  }
+
+  /**
+   * Moves the run to its next checkpoint and renews its lease, but only while this worker still holds
+   * the claim and the connection is still live. Every write of a stage happens in the same transaction.
+   */
+  private async checkpoint(
+    client: pg.PoolClient,
+    run: ClaimedRun,
+    next: { stage: Stage; nextLink: string | null; skuCount?: number; addPage?: boolean },
+  ): Promise<void> {
+    const { rowCount } = await client.query(
+      `UPDATE sync_runs
+       SET stage = $3, next_link = $4, sku_count = COALESCE($5, sku_count),
+           pages_fetched = pages_fetched + $6,
+           locked_until = now() + ($7 * interval '1 millisecond')
+       WHERE id = $1 AND claim_token = $2 AND status = 'RUNNING'`,
+      [
+        run.id,
+        run.claimToken,
+        next.stage,
+        next.nextLink,
+        next.skuCount ?? null,
+        next.addPage ? 1 : 0,
+        this.leaseMs,
+      ],
+    );
+    if (rowCount === 0) throw new StaleClaim();
+    const { rows } = await client.query<{ status: ConnectionStatus }>(
+      'SELECT status FROM provider_connections WHERE id = $1',
+      [run.connectionId],
+    );
+    const status = rows[0]?.status;
+    if (status !== 'ACTIVE' && status !== 'DEGRADED') throw new ConnectionInactive();
+  }
+
+  private async saveLicenses(run: ClaimedRun, skus: Sku[]): Promise<void> {
+    await withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
+      await this.checkpoint(c, run, { stage: 'USERS', nextLink: null, skuCount: skus.length });
+      await c.query(
+        `INSERT INTO tenant_skus (id, organization_id, connection_id, sync_run_id, sku_id,
+           sku_part_number, applies_to, capability_status, enabled_units, warning_units,
+           suspended_units, locked_out_units, consumed_units)
+         SELECT gen_random_uuid(), $1, $2, $3, s.sku_id, s.sku_part_number, s.applies_to,
+           s.capability_status, s.enabled_units, s.warning_units, s.suspended_units,
+           s.locked_out_units, s.consumed_units
+         FROM jsonb_to_recordset($4::jsonb) AS s(sku_id uuid, sku_part_number text,
+           applies_to text, capability_status text, enabled_units integer, warning_units integer,
+           suspended_units integer, locked_out_units integer, consumed_units integer)
+         ON CONFLICT (sync_run_id, sku_id) DO NOTHING`,
+        [
+          run.organizationId,
+          run.connectionId,
+          run.id,
+          JSON.stringify(
+            skus.map((sku) => ({
+              sku_id: sku.skuId,
+              sku_part_number: sku.skuPartNumber,
+              applies_to: sku.appliesTo,
+              capability_status: sku.capabilityStatus,
+              enabled_units: sku.prepaidUnits.enabled,
+              warning_units: sku.prepaidUnits.warning,
+              suspended_units: sku.prepaidUnits.suspended,
+              locked_out_units: sku.prepaidUnits.lockedOut,
+              consumed_units: sku.consumedUnits,
+            })),
+          ),
+        ],
+      );
+    });
+  }
+
+  private async saveUsersPage(
+    run: ClaimedRun,
+    users: GraphUser[],
+    nextLink: string | null,
+  ): Promise<void> {
+    await withSystemTenantTransaction(this.options.appPool, run.organizationId, async (_db, c) => {
+      await this.checkpoint(c, run, {
+        stage: nextLink ? 'USERS' : 'FINALIZING',
+        nextLink,
+        addPage: true,
+      });
+      // ON CONFLICT: a user listed twice, on one page or across pages, is stored once (AT-007).
+      await c.query(
+        `INSERT INTO provider_users (id, organization_id, connection_id, sync_run_id, object_id,
+           user_principal_name, display_name, account_enabled)
+         SELECT gen_random_uuid(), $1, $2, $3, u.object_id, u.upn, u.display_name, u.enabled
+         FROM jsonb_to_recordset($4::jsonb)
+           AS u(object_id uuid, upn text, display_name text, enabled boolean)
+         ON CONFLICT (organization_id, sync_run_id, object_id) DO NOTHING`,
+        [
+          run.organizationId,
+          run.connectionId,
+          run.id,
+          JSON.stringify(
+            users.map((user) => ({
+              object_id: user.id,
+              upn: user.userPrincipalName,
+              display_name: user.displayName,
+              enabled: user.accountEnabled ?? null,
+            })),
+          ),
+        ],
+      );
+      const assignments = users.flatMap(assignmentsOf);
+      if (assignments.length === 0) return;
+      await c.query(
+        `INSERT INTO license_assignments (id, organization_id, connection_id, sync_run_id,
+           user_object_id, sku_id, assigned_by_group, state, error_code, disabled_plans)
+         SELECT gen_random_uuid(), $1, $2, $3, a.user_object_id, a.sku_id, a.assigned_by_group,
+           a.state, a.error_code, COALESCE(a.disabled_plans, '{}')
+         FROM jsonb_to_recordset($4::jsonb) AS a(user_object_id uuid, sku_id uuid,
+           assigned_by_group uuid, state text, error_code text, disabled_plans uuid[])
+         ON CONFLICT (sync_run_id, user_object_id, sku_id, assigned_by_group) DO NOTHING`,
+        [
+          run.organizationId,
+          run.connectionId,
+          run.id,
+          JSON.stringify(
+            assignments.map((a) => ({
+              user_object_id: a.userObjectId,
+              sku_id: a.skuId,
+              assigned_by_group: a.assignedByGroup,
+              state: a.state,
+              error_code: a.errorCode,
+              disabled_plans: a.disabledPlans,
+            })),
+          ),
+        ],
+      );
+    });
   }
 
   /** Claims one batch and processes it. Returns how many runs were claimed and their outcomes. */
@@ -214,41 +468,26 @@ export class InventorySyncEngine {
     return rowCount ?? 0;
   }
 
-  private async complete(run: ClaimedRun, skus: Sku[]): Promise<RunOutcome> {
+  private async complete(run: ClaimedRun): Promise<RunOutcome> {
     try {
       await withSystemTenantTransaction(
         this.options.appPool,
         run.organizationId,
         async (_db, client) => {
+          // Counted from the stored rows, so pages repeated after a crash can't inflate them.
+          const { rows: counts } = await client.query<{ users: number; assignments: number }>(
+            `SELECT (SELECT count(*)::int FROM provider_users WHERE sync_run_id = $1) AS users,
+                    (SELECT count(*)::int FROM license_assignments WHERE sync_run_id = $1)
+                      AS assignments`,
+            [run.id],
+          );
           // Claim first: a stale worker's transaction stops here and changes nothing.
           await this.markFinished(client, run, {
             status: 'COMPLETE',
             errorCode: null,
-            skuCount: skus.length,
+            userCount: counts[0]?.users ?? 0,
+            assignmentCount: counts[0]?.assignments ?? 0,
           });
-          for (const sku of skus) {
-            await client.query(
-              `INSERT INTO tenant_skus (id, organization_id, connection_id, sync_run_id, sku_id,
-               sku_part_number, applies_to, capability_status, enabled_units, warning_units,
-               suspended_units, locked_out_units, consumed_units)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-              [
-                randomUUID(),
-                run.organizationId,
-                run.connectionId,
-                run.id,
-                sku.skuId,
-                sku.skuPartNumber,
-                sku.appliesTo,
-                sku.capabilityStatus,
-                sku.prepaidUnits.enabled,
-                sku.prepaidUnits.warning,
-                sku.prepaidUnits.suspended,
-                sku.prepaidUnits.lockedOut,
-                sku.consumedUnits,
-              ],
-            );
-          }
           // Re-read under a lock: the customer may have disconnected while Microsoft was being called,
           // and a sync must never bring a disconnected or revoked connection back.
           const current = await this.lockConnection(client, run.connectionId);
@@ -346,7 +585,6 @@ export class InventorySyncEngine {
           await this.markFinished(client, run, {
             status: result.status,
             errorCode: result.errorCode,
-            skuCount: null,
           });
           if (result.status === 'CANCELLED') return;
           const current = await this.lockConnection(client, run.connectionId);
@@ -374,15 +612,24 @@ export class InventorySyncEngine {
     result: {
       status: 'COMPLETE' | 'FAILED' | 'CANCELLED';
       errorCode: string | null;
-      skuCount: number | null;
+      userCount?: number;
+      assignmentCount?: number;
     },
   ): Promise<void> {
+    // Counts are only set on a complete run. A failed run's partial rows are never counted or shown.
     const { rowCount } = await client.query(
       `UPDATE sync_runs
-       SET status = $3, error_code = $4, sku_count = $5, finished_at = now(),
-           locked_until = NULL, claim_token = NULL
+       SET status = $3, error_code = $4, user_count = $5, assignment_count = $6,
+           next_link = NULL, finished_at = now(), locked_until = NULL, claim_token = NULL
        WHERE id = $1 AND claim_token = $2 AND status = 'RUNNING'`,
-      [run.id, run.claimToken, result.status, result.errorCode, result.skuCount],
+      [
+        run.id,
+        run.claimToken,
+        result.status,
+        result.errorCode,
+        result.userCount ?? null,
+        result.assignmentCount ?? null,
+      ],
     );
     if (rowCount === 0) throw new StaleClaim();
   }

@@ -193,3 +193,31 @@ export interface LicenseInventory {
   lastSyncError: string | null;
   data: License[];
 }
+
+export interface UserLicense {
+  skuId: string;
+  skuPartNumber: string | null;
+  /** GROUP licenses are inherited, and can only be changed through the group. */
+  source: 'DIRECT' | 'GROUP';
+  groupId: string | null;
+  state: string | null;
+  errorCode: string | null;
+  disabledPlanCount: number;
+}
+
+export interface TenantUser {
+  objectId: string;
+  userPrincipalName: string;
+  displayName: string | null;
+  accountEnabled: boolean | null;
+  licenses: UserLicense[];
+}
+
+export interface UserInventory {
+  connectionId: string;
+  connectionStatus: Connection['status'];
+  syncedAt: string | null;
+  lastSyncError: string | null;
+  data: TenantUser[];
+  nextCursor: string | null;
+}

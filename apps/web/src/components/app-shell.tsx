@@ -22,6 +22,7 @@ export function AppShell({
         <nav aria-label="Main">
           <Link href="/">Overview</Link>
           <Link href="/licenses">Licenses</Link>
+          <Link href="/users">Users</Link>
           <Link href="/connections">Connections</Link>
           <Link href="/audit">Audit log</Link>
           {me.platformPermissions.includes('platform.feature.manage') ? (

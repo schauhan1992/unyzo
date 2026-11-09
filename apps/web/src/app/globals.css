@@ -323,3 +323,19 @@ input:not([type='hidden']) {
   margin: 0 0 16px;
   color: var(--muted);
 }
+
+.plain-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plain-list li + li {
+  margin-top: 4px;
+}
+
+.pager {
+  display: flex;
+  gap: 16px;
+  margin-top: 16px;
+}

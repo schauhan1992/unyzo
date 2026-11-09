@@ -12,6 +12,8 @@ interface FakeTenant {
   permissions: Set<Permission>;
   /** What GET /subscribedSkus returns for this tenant. */
   skus: unknown[];
+  /** What GET /users pages through for this tenant. */
+  users: unknown[];
 }
 
 /**
@@ -26,21 +28,48 @@ export class FakeMicrosoft {
   tokenEndpointDown = false;
   tokenRequests = 0;
   graphRequests: string[] = [];
+  /** Largest users page, whatever `$top` asks for. Graph's own limit is 999. */
+  usersPageSize = 999;
+  /**
+   * Sees each Graph path before normal handling. It may wait (to stand in for a slow or crashed call)
+   * and may return a response to send instead. Returning nothing lets the request through.
+   */
+  intercept: ((path: string) => Response | undefined | Promise<Response | undefined>) | null = null;
+  /** Replaces each users nextLink before it is returned, to test untrusted links. */
+  rewriteNextLink: ((link: string) => string) | null = null;
 
   consent(tenantId: string, permissions: readonly Permission[] = INVENTORY_PERMISSIONS): void {
-    const skus = this.tenants.get(tenantId)?.skus ?? [];
-    this.tenants.set(tenantId, { consented: true, permissions: new Set(permissions), skus });
+    const existing = this.tenants.get(tenantId);
+    this.tenants.set(tenantId, {
+      consented: true,
+      permissions: new Set(permissions),
+      skus: existing?.skus ?? [],
+      users: existing?.users ?? [],
+    });
   }
 
   setSkus(tenantId: string, skus: unknown[]): void {
-    const tenant = this.tenants.get(tenantId);
-    if (!tenant) throw new Error(`Unknown fake tenant ${tenantId}`);
-    tenant.skus = skus;
+    this.tenant(tenantId).skus = skus;
+  }
+
+  setUsers(tenantId: string, users: unknown[]): void {
+    this.tenant(tenantId).users = users;
   }
 
   revoke(tenantId: string): void {
-    const skus = this.tenants.get(tenantId)?.skus ?? [];
-    this.tenants.set(tenantId, { consented: false, permissions: new Set(), skus });
+    const existing = this.tenants.get(tenantId);
+    this.tenants.set(tenantId, {
+      consented: false,
+      permissions: new Set(),
+      skus: existing?.skus ?? [],
+      users: existing?.users ?? [],
+    });
+  }
+
+  private tenant(tenantId: string): FakeTenant {
+    const tenant = this.tenants.get(tenantId);
+    if (!tenant) throw new Error(`Unknown fake tenant ${tenantId}`);
+    return tenant;
   }
 
   readonly fetch: FetchLike = async (url, init) => {
@@ -79,6 +108,8 @@ export class FakeMicrosoft {
     this.graphRequests.push(path);
     const queued = this.queued.shift();
     if (queued) return await queued();
+    const replaced = this.intercept ? await this.intercept(path) : undefined;
+    if (replaced) return replaced;
 
     const authorization = new Headers(init?.headers).get('authorization') ?? '';
     const tenantId = this.tokenTenants.get(authorization.replace(/^Bearer /, ''));
@@ -95,8 +126,50 @@ export class FakeMicrosoft {
     if (!tenant.permissions.has(needs)) {
       return Response.json({ error: { code: 'Authorization_RequestDenied' } }, { status: 403 });
     }
-    return Response.json({ value: needs === 'LicenseAssignment.Read.All' ? tenant.skus : [] });
+    if (needs === 'LicenseAssignment.Read.All') return Response.json({ value: tenant.skus });
+    return Response.json(this.usersPage(url, tenant));
   }
+
+  /** Pages like Graph: `$top` up to the page size, and an opaque-looking `$skiptoken` in nextLink. */
+  private usersPage(url: string, tenant: FakeTenant) {
+    const params = new URL(url).searchParams;
+    const top = Math.min(Number(params.get('$top') ?? 100), this.usersPageSize);
+    const token = params.get('$skiptoken');
+    const offset = token ? Number(Buffer.from(token, 'base64url').toString('utf8')) : 0;
+    const value = tenant.users.slice(offset, offset + top);
+    if (offset + top >= tenant.users.length) return { value };
+    const next = new URL(url);
+    next.searchParams.set('$skiptoken', Buffer.from(String(offset + top)).toString('base64url'));
+    const link = next.toString();
+    return { value, '@odata.nextLink': this.rewriteNextLink ? this.rewriteNextLink(link) : link };
+  }
+}
+
+/** A Graph user with licenses. `group` marks a license inherited from that group (AT-009). */
+export function user(
+  id: string,
+  name: string,
+  licenses: { skuId: string; group?: string; state?: string; error?: string }[] = [],
+  accountEnabled = true,
+) {
+  return {
+    id,
+    userPrincipalName: `${name.toLowerCase().replace(/\s+/g, '.')}@contoso.example`,
+    displayName: name,
+    accountEnabled,
+    assignedLicenses: [...new Set(licenses.map((l) => l.skuId))].map((skuId) => ({
+      skuId,
+      disabledPlans: [],
+    })),
+    licenseAssignmentStates: licenses.map((l) => ({
+      skuId: l.skuId,
+      assignedByGroup: l.group ?? null,
+      state: l.state ?? 'Active',
+      error: l.error ?? 'None',
+      disabledPlans: [],
+      lastUpdatedDateTime: '2026-11-01T00:00:00Z',
+    })),
+  };
 }
 
 /** A subscribedSku in the shape Graph documents, with sensible defaults. */

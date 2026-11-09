@@ -1,11 +1,33 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { providerConnections, syncRuns, tenantSkus } from '@unyzo/database';
+import {
+  licenseAssignments,
+  providerConnections,
+  providerUsers,
+  syncRuns,
+  tenantSkus,
+} from '@unyzo/database';
 import { queueSync } from '@unyzo/inventory';
-import { withTenantTransaction, type ContextDb, type TrustedTenantContext } from '@unyzo/tenancy';
-import { and, asc, desc, eq, inArray, isNotNull } from 'drizzle-orm';
+import {
+  isUuid,
+  withTenantTransaction,
+  type ContextDb,
+  type TrustedTenantContext,
+} from '@unyzo/tenancy';
+import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { ApiError } from '../http/errors.js';
 import { PG_POOL } from '../tokens.js';
+
+/**
+ * The users-list cursor is the last user's object ID only. Names stay out of URLs, browser history
+ * and logs; the server finds the user's position in the snapshot instead.
+ */
+function decodeUserCursor(value: string): string {
+  if (!isUuid(value)) {
+    throw new ApiError(400, 'VALIDATION_FAILED', 'The pagination cursor is not valid');
+  }
+  return value.toLowerCase();
+}
 
 const runColumns = {
   id: syncRuns.id,
@@ -14,6 +36,8 @@ const runColumns = {
   attempts: syncRuns.attempts,
   errorCode: syncRuns.errorCode,
   skuCount: syncRuns.skuCount,
+  userCount: syncRuns.userCount,
+  assignmentCount: syncRuns.assignmentCount,
   createdAt: syncRuns.createdAt,
   startedAt: syncRuns.startedAt,
   finishedAt: syncRuns.finishedAt,
@@ -116,6 +140,141 @@ export class InventoryService {
           assigned: sku.consumedUnits,
           available: sku.enabledUnits - sku.consumedUnits,
         })),
+      };
+    });
+  }
+
+  /**
+   * Users from the last complete snapshot, by name, with every license each one holds and where it
+   * comes from. Keyset pagination, so pages stay stable and cheap for very large tenants.
+   */
+  users(
+    tenant: TrustedTenantContext,
+    connectionId: string,
+    query: { limit: number; cursor?: string | undefined; skuId?: string | undefined },
+  ) {
+    const cursor = query.cursor ? decodeUserCursor(query.cursor) : undefined;
+    const skuId = query.skuId?.toLowerCase();
+    return withTenantTransaction(this.pool, tenant, async (db) => {
+      const connection = await this.connection(db, tenant, connectionId);
+      const [pointer] = await db
+        .select({ runId: providerConnections.currentSyncRunId })
+        .from(providerConnections)
+        .where(eq(providerConnections.id, connectionId));
+      const runId = pointer?.runId ?? null;
+      const envelope = {
+        connectionId,
+        connectionStatus: connection.status,
+        syncedAt: connection.lastSyncedAt,
+        lastSyncError: connection.lastSyncError,
+      };
+      if (!runId) return { ...envelope, data: [], nextCursor: null };
+
+      let after: { sortName: string; objectId: string } | undefined;
+      if (cursor) {
+        const [found] = await db
+          .select({
+            sortName: sql<string>`${providerUsers.sortName}`,
+            objectId: providerUsers.objectId,
+          })
+          .from(providerUsers)
+          .where(and(eq(providerUsers.syncRunId, runId), eq(providerUsers.objectId, cursor)));
+        // A newer sync replaced the list since the previous page, and this user isn't in it.
+        if (!found) {
+          throw new ApiError(
+            400,
+            'VALIDATION_FAILED',
+            'The list was refreshed since the previous page. Start again from the first page.',
+          );
+        }
+        after = found;
+      }
+
+      const rows = await db
+        .select({
+          objectId: providerUsers.objectId,
+          userPrincipalName: providerUsers.userPrincipalName,
+          displayName: providerUsers.displayName,
+          accountEnabled: providerUsers.accountEnabled,
+        })
+        .from(providerUsers)
+        .where(
+          and(
+            eq(providerUsers.syncRunId, runId),
+            after
+              ? sql`(${providerUsers.sortName}, ${providerUsers.objectId}) > (${after.sortName}, ${after.objectId}::uuid)`
+              : undefined,
+            skuId
+              ? sql`EXISTS (SELECT 1 FROM ${licenseAssignments} a
+                    WHERE a.sync_run_id = ${runId} AND a.user_object_id = ${providerUsers.objectId}
+                      AND a.sku_id = ${skuId}::uuid)`
+              : undefined,
+          ),
+        )
+        .orderBy(asc(providerUsers.sortName), asc(providerUsers.objectId))
+        .limit(query.limit + 1);
+      const page = rows.slice(0, query.limit);
+
+      const assignments = page.length
+        ? await db
+            .select({
+              userObjectId: licenseAssignments.userObjectId,
+              skuId: licenseAssignments.skuId,
+              skuPartNumber: tenantSkus.skuPartNumber,
+              groupId: licenseAssignments.assignedByGroup,
+              state: licenseAssignments.state,
+              errorCode: licenseAssignments.errorCode,
+              disabledPlanCount: sql<number>`cardinality(${licenseAssignments.disabledPlans})`,
+            })
+            .from(licenseAssignments)
+            .leftJoin(
+              tenantSkus,
+              and(
+                eq(tenantSkus.syncRunId, licenseAssignments.syncRunId),
+                eq(tenantSkus.skuId, licenseAssignments.skuId),
+              ),
+            )
+            .where(
+              and(
+                eq(licenseAssignments.syncRunId, runId),
+                inArray(
+                  licenseAssignments.userObjectId,
+                  page.map((user) => user.objectId),
+                ),
+              ),
+            )
+            .orderBy(
+              asc(tenantSkus.skuPartNumber),
+              asc(licenseAssignments.skuId),
+              sql`${licenseAssignments.assignedByGroup} NULLS FIRST`,
+            )
+        : [];
+      const byUser = new Map<string, typeof assignments>();
+      for (const a of assignments) {
+        const list = byUser.get(a.userObjectId) ?? [];
+        list.push(a);
+        byUser.set(a.userObjectId, list);
+      }
+
+      const last = page.at(-1);
+      return {
+        ...envelope,
+        data: page.map((user) => ({
+          objectId: user.objectId,
+          userPrincipalName: user.userPrincipalName,
+          displayName: user.displayName,
+          accountEnabled: user.accountEnabled,
+          licenses: (byUser.get(user.objectId) ?? []).map((a) => ({
+            skuId: a.skuId,
+            skuPartNumber: a.skuPartNumber,
+            source: a.groupId ? ('GROUP' as const) : ('DIRECT' as const),
+            groupId: a.groupId,
+            state: a.state,
+            errorCode: a.errorCode,
+            disabledPlanCount: Number(a.disabledPlanCount),
+          })),
+        })),
+        nextCursor: rows.length > query.limit && last ? last.objectId : null,
       };
     });
   }
