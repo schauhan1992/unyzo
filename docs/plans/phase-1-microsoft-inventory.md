@@ -1,6 +1,7 @@
 # Phase 1 plan: Microsoft 365 connection and license inventory
 
-- **Status:** Draft for owner review. Nothing in this plan is built yet.
+- **Status:** Approved by the owner on 2026-11-09, with decisions D1 to D4 confirmed (section 10).
+  Nothing in this plan is built yet.
 - **Date:** 2026-11-09
 - **PRD scope:** UNY-011 to UNY-020 (Section 10, Phase 1), with Sections 3.1, 5, 6, 6.1, 6.2, 6.3 and
   11 (AT-005 to AT-009)
@@ -172,9 +173,12 @@ paginated users, `subscribedSkus`, throttling, failures and revoked consent.
    licenses.
 5. Record the results in a runbook, and mark UNY-003 and UNY-011 to UNY-020 done, or list the fixes.
 
-## 10. Decisions needed from you
+## 10. Decisions
 
-| #   | Decision                                                                 | Recommendation                                                                                                                                                                   |
+On 2026-11-09 the owner confirmed D1 to D4 as recommended below. D5 and D6 stand as recommended
+unless the owner changes them.
+
+| #   | Decision                                                                 | Outcome                                                                                                                                                                          |
 | --- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D1  | Can a Microsoft tenant be connected to more than one Unyzo organization? | **No, only one active connection per tenant.** It prevents conflicting claims. Partners get access through customer grants in Phase 3, not their own connection.                 |
 | D2  | Who can connect a tenant?                                                | **Only a user signed in with an account from that same tenant,** who also has `connection.authorize` in the Unyzo organization. This blocks the tenant-swap attack in section 4. |
