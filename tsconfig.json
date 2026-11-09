@@ -8,6 +8,7 @@
     { "path": "packages/auditing" },
     { "path": "packages/feature-flags" },
     { "path": "packages/microsoft-graph" },
+    { "path": "packages/inventory" },
     { "path": "packages/contracts" },
     { "path": "packages/outbox" },
     { "path": "apps/workers" },

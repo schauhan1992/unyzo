@@ -13,6 +13,7 @@
     { "path": "../../packages/authorization" },
     { "path": "../../packages/contracts" },
     { "path": "../../packages/feature-flags" },
+    { "path": "../../packages/inventory" },
     { "path": "../../packages/microsoft-graph" },
     { "path": "../../packages/tenancy" }
   ]

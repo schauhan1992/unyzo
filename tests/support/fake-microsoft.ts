@@ -10,6 +10,8 @@ type Permission = (typeof INVENTORY_PERMISSIONS)[number];
 interface FakeTenant {
   consented: boolean;
   permissions: Set<Permission>;
+  /** What GET /subscribedSkus returns for this tenant. */
+  skus: unknown[];
 }
 
 /**
@@ -20,17 +22,25 @@ export class FakeMicrosoft {
   readonly tenants = new Map<string, FakeTenant>();
   private readonly tokenTenants = new Map<string, string>();
   /** Graph responses to send before normal handling, such as throttling. */
-  readonly queued: (() => Response)[] = [];
+  readonly queued: (() => Response | Promise<Response>)[] = [];
   tokenEndpointDown = false;
   tokenRequests = 0;
   graphRequests: string[] = [];
 
   consent(tenantId: string, permissions: readonly Permission[] = INVENTORY_PERMISSIONS): void {
-    this.tenants.set(tenantId, { consented: true, permissions: new Set(permissions) });
+    const skus = this.tenants.get(tenantId)?.skus ?? [];
+    this.tenants.set(tenantId, { consented: true, permissions: new Set(permissions), skus });
+  }
+
+  setSkus(tenantId: string, skus: unknown[]): void {
+    const tenant = this.tenants.get(tenantId);
+    if (!tenant) throw new Error(`Unknown fake tenant ${tenantId}`);
+    tenant.skus = skus;
   }
 
   revoke(tenantId: string): void {
-    this.tenants.set(tenantId, { consented: false, permissions: new Set() });
+    const skus = this.tenants.get(tenantId)?.skus ?? [];
+    this.tenants.set(tenantId, { consented: false, permissions: new Set(), skus });
   }
 
   readonly fetch: FetchLike = async (url, init) => {
@@ -64,11 +74,11 @@ export class FakeMicrosoft {
     return Response.json({ token_type: 'Bearer', expires_in: 3599, access_token: token });
   }
 
-  private graph(url: string, init: RequestInit | undefined): Response {
+  private async graph(url: string, init: RequestInit | undefined): Promise<Response> {
     const path = url.slice(GRAPH_BASE.length);
     this.graphRequests.push(path);
     const queued = this.queued.shift();
-    if (queued) return queued();
+    if (queued) return await queued();
 
     const authorization = new Headers(init?.headers).get('authorization') ?? '';
     const tenantId = this.tokenTenants.get(authorization.replace(/^Bearer /, ''));
@@ -85,6 +95,31 @@ export class FakeMicrosoft {
     if (!tenant.permissions.has(needs)) {
       return Response.json({ error: { code: 'Authorization_RequestDenied' } }, { status: 403 });
     }
-    return Response.json({ value: [] });
+    return Response.json({ value: needs === 'LicenseAssignment.Read.All' ? tenant.skus : [] });
   }
+}
+
+/** A subscribedSku in the shape Graph documents, with sensible defaults. */
+export function sku(
+  skuId: string,
+  skuPartNumber: string,
+  units: { enabled?: number; consumed?: number; warning?: number; suspended?: number } = {},
+) {
+  return {
+    accountName: 'Sample account',
+    appliesTo: 'User',
+    capabilityStatus: 'Enabled',
+    consumedUnits: units.consumed ?? 0,
+    id: `tenant_${skuId}`,
+    prepaidUnits: {
+      enabled: units.enabled ?? 0,
+      lockedOut: 0,
+      suspended: units.suspended ?? 0,
+      warning: units.warning ?? 0,
+    },
+    servicePlans: [],
+    skuId,
+    skuPartNumber,
+    subscriptionIds: [],
+  };
 }

@@ -308,3 +308,18 @@ input:not([type='hidden']) {
   width: auto;
   padding: 10px 20px;
 }
+
+.numeric {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.freshness {
+  margin: 0 0 16px;
+  color: var(--muted);
+}

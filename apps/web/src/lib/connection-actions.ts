@@ -29,3 +29,22 @@ export async function startMicrosoftConnection(): Promise<void> {
   });
   redirect(started.consentUrl);
 }
+
+/** Queues a sync. Asking again while one is pending reuses it, so repeated clicks are harmless. */
+export async function requestSync(formData: FormData): Promise<void> {
+  const connectionId = formData.get('connectionId');
+  const session = await loadSession();
+  if (session.kind === 'unauthenticated') redirect('/sign-in');
+  const organizationId = session.kind === 'ok' ? session.data.organizationId : null;
+  if (typeof connectionId !== 'string' || !organizationId) redirect('/connections?error=failed');
+
+  const result = await apiSend(`/v1/connections/${encodeURIComponent(connectionId)}/sync-runs`, {
+    method: 'POST',
+    organizationId,
+  });
+  redirect(
+    result.status === 200
+      ? '/connections?result=sync-queued'
+      : `/connections?error=${errorCodeOf(result.body) ?? 'failed'}`,
+  );
+}

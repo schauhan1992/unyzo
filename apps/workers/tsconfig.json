@@ -2,5 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "rootDir": "src", "outDir": "dist" },
   "include": ["src"],
-  "references": [{ "path": "../../packages/outbox" }, { "path": "../../packages/tenancy" }]
+  "references": [
+    { "path": "../../packages/inventory" },
+    { "path": "../../packages/microsoft-graph" },
+    { "path": "../../packages/outbox" },
+    { "path": "../../packages/tenancy" }
+  ]
 }
