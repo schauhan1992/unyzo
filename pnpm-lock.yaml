@@ -229,6 +229,9 @@ importers:
       '@unyzo/microsoft-graph':
         specifier: workspace:*
         version: link:../../packages/microsoft-graph
+      '@unyzo/optimization':
+        specifier: workspace:*
+        version: link:../../packages/optimization
       '@unyzo/tenancy':
         specifier: workspace:*
         version: link:../../packages/tenancy
@@ -396,6 +399,16 @@ importers:
 
   packages/microsoft-graph: {}
 
+  packages/optimization:
+    dependencies:
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
+
   packages/outbox:
     dependencies:
       '@unyzo/database':
@@ -469,6 +482,9 @@ importers:
       '@unyzo/microsoft-graph':
         specifier: workspace:*
         version: link:../packages/microsoft-graph
+      '@unyzo/optimization':
+        specifier: workspace:*
+        version: link:../packages/optimization
       '@unyzo/outbox':
         specifier: workspace:*
         version: link:../packages/outbox

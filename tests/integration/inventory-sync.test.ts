@@ -181,6 +181,7 @@ beforeEach(() => {
   microsoft.reportLocation = null;
   microsoft.reportDownloadStatus = 200;
   microsoft.downloads.length = 0;
+  microsoft.reportRefreshDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
 });
 
 afterAll(async () => {
@@ -1591,7 +1592,7 @@ describe('user activity (ADR-014)', () => {
     const listed = await users(setup).expect(200);
     expect(listed.body.activity).toEqual({
       status: 'AVAILABLE',
-      reportDate: '2026-11-08',
+      reportDate: microsoft.reportRefreshDate,
       matched: 2,
       concealed: 0,
     });
@@ -1649,7 +1650,7 @@ describe('user activity (ADR-014)', () => {
     const listed = await users(setup).expect(200);
     expect(listed.body.activity).toEqual({
       status: 'CONCEALED',
-      reportDate: '2026-11-08',
+      reportDate: microsoft.reportRefreshDate,
       matched: 0,
       concealed: 2,
     });
@@ -2047,6 +2048,353 @@ describe('the price book (ADR-015)', () => {
 describe('commercial data protection', () => {
   it('keeps subscriptions, terms and prices away from the worker role and requests with no tenant', async () => {
     for (const table of ['commercial_subscriptions', 'subscription_terms', 'price_book_entries']) {
+      const { rows } = await fixtures.admin.query<{ allowed: boolean }>(
+        `SELECT has_table_privilege('unyzo_worker', $1, 'SELECT') AS allowed`,
+        [table],
+      );
+      expect(rows[0]?.allowed).toBe(false);
+      expect((await app_pool.query(`SELECT 1 FROM ${table}`)).rows).toEqual([]);
+    }
+  });
+});
+
+// Phase 2 slice 3 (ADR-016): the optimization engine and its first rules.
+
+/** A date `days` before the fake report's date, as Microsoft writes it. */
+const beforeReport = (days: number) =>
+  new Date(Date.parse(`${microsoft.reportRefreshDate}T00:00:00Z`) - days * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+
+const startRun = (setup: Setup) =>
+  api()
+    .post('/v1/optimization-runs')
+    .set(headers(setup))
+    .send({ connectionId: setup.connectionId });
+
+const recommendationsOf = (setup: Setup, runId: string, query = '') =>
+  api().get(`/v1/optimization-runs/${runId}/recommendations${query}`).set(headers(setup));
+
+interface Recommendation {
+  ruleCode: string;
+  seats: number;
+  confidence: string;
+  risk: string;
+  user: { displayName: string } | null;
+  sku: { skuPartNumber: string } | null;
+  blockingReasons: string[];
+  evidence: { label: string; value: string }[];
+}
+
+/** Every recommendation of a run, following its pages. */
+async function allRecommendations(
+  setup: Setup,
+  runId: string,
+  query = '',
+): Promise<Recommendation[]> {
+  const found: Recommendation[] = [];
+  let cursor: string | null = null;
+  do {
+    const separator = query ? '&' : '?';
+    const page = await recommendationsOf(
+      setup,
+      runId,
+      `${query}${cursor ? `${separator}cursor=${cursor}` : ''}`,
+    ).expect(200);
+    const body = page.body as { data: Recommendation[]; nextCursor: string | null };
+    found.push(...body.data);
+    cursor = body.nextCursor;
+  } while (cursor);
+  return found;
+}
+
+const brief = (r: Recommendation) => [
+  r.ruleCode,
+  r.user?.displayName ?? r.sku?.skuPartNumber ?? '-',
+];
+
+/**
+ * One case for each rule, and the cases each rule must leave alone. With the default 90 days:
+ * OPT-001 E3 (4 spare), OPT-002 Bob and Cy, OPT-003 Dee and Eve, OPT-004 Fay, OPT-008 Gus.
+ */
+async function assessedTenant(setup: Setup) {
+  await isolateRuns(setup);
+  microsoft.setSkus(setup.tenantId, [
+    sku(E3, 'SPE_E3', { enabled: 10, consumed: 6 }),
+    sku(VISIO, 'VISIOCLIENT', { enabled: 2, consumed: 2 }),
+    {
+      ...sku(oid(90), 'SUSPENDED_PLAN', { enabled: 5, consumed: 0 }),
+      capabilityStatus: 'Suspended',
+    },
+  ]);
+  microsoft.setUsers(setup.tenantId, [
+    user(oid(1), 'Ann Active', [{ skuId: E3 }]),
+    user(oid(2), 'Bob Idle', [{ skuId: E3 }]),
+    user(oid(3), 'Cy Group', [{ skuId: E3, group: GROUP }]),
+    user(oid(4), 'Dee Disabled', [{ skuId: E3 }], false),
+    user(oid(5), 'Eve Disabled Active', [{ skuId: E3 }], false),
+    user(oid(6), 'Fay Both', [{ skuId: E3 }, { skuId: E3, group: GROUP }]),
+    user(oid(7), 'Gus Unreported', [{ skuId: E3 }]),
+    user(oid(8), 'Hal Unlicensed'),
+    user(oid(9), 'Ida Recent', [{ skuId: E3 }]),
+  ]);
+  microsoft.setActivity(setup.tenantId, [
+    { userPrincipalName: 'ann.active@contoso.example', exchange: beforeReport(5) },
+    { userPrincipalName: 'bob.idle@contoso.example', exchange: beforeReport(120) },
+    { userPrincipalName: 'cy.group@contoso.example' },
+    { userPrincipalName: 'dee.disabled@contoso.example', exchange: beforeReport(150) },
+    { userPrincipalName: 'eve.disabled.active@contoso.example', teams: beforeReport(3) },
+    { userPrincipalName: 'fay.both@contoso.example', exchange: beforeReport(1) },
+    { userPrincipalName: 'hal.unlicensed@contoso.example' },
+    { userPrincipalName: 'ida.recent@contoso.example', exchange: beforeReport(45) },
+  ]);
+  expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+}
+
+describe('the optimization engine (ADR-016)', () => {
+  it('finds each rule’s cases, and leaves alone what it must', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    expect(run.body).toMatchObject({
+      inactiveDays: 90,
+      activity: { status: 'AVAILABLE', reportDate: microsoft.reportRefreshDate },
+      ruleVersions: { 'OPT-001': 1, 'OPT-002': 1, 'OPT-003': 1, 'OPT-004': 1, 'OPT-008': 1 },
+      recommendationCount: 7,
+      rules: [
+        { ruleCode: 'OPT-001', count: 1, seats: 4 },
+        { ruleCode: 'OPT-002', count: 2, seats: 2 },
+        { ruleCode: 'OPT-003', count: 2, seats: 2 },
+        // Held directly and from a group: no seat freed, never double-counted.
+        { ruleCode: 'OPT-004', count: 1, seats: 0 },
+        { ruleCode: 'OPT-008', count: 1, seats: 1 },
+      ],
+    });
+
+    const found = await allRecommendations(setup, run.body.id);
+    expect(found.map(brief)).toEqual([
+      ['OPT-001', 'SPE_E3'],
+      ['OPT-002', 'Bob Idle'],
+      ['OPT-002', 'Cy Group'],
+      ['OPT-003', 'Dee Disabled'],
+      ['OPT-003', 'Eve Disabled Active'],
+      ['OPT-004', 'Fay Both'],
+      ['OPT-008', '-'],
+    ]);
+    const byName = Object.fromEntries(found.map((r) => [brief(r)[1], r]));
+    expect(byName['SPE_E3']).toMatchObject({
+      confidence: 'HIGH',
+      risk: 'LOW',
+      blockingReasons: ['SEAT_REDUCTION_DEPENDS_ON_TERMS'],
+    });
+    expect(byName['Bob Idle']).toMatchObject({
+      confidence: 'MEDIUM',
+      blockingReasons: ['CHECK_LEAVE_RETENTION_SECURITY'],
+    });
+    expect(byName['Bob Idle']?.evidence).toContainEqual({
+      label: 'Last activity',
+      value: beforeReport(120),
+    });
+    // AT-009: a group license can't be removed directly, and the evidence says so.
+    expect(byName['Cy Group']?.blockingReasons).toEqual([
+      'CHECK_LEAVE_RETENTION_SECURITY',
+      'INHERITED_FROM_GROUP',
+    ]);
+    expect(byName['Dee Disabled']).toMatchObject({ confidence: 'MEDIUM', risk: 'HIGH' });
+    // Disabled but still active: probably a shared mailbox, so low confidence.
+    expect(byName['Eve Disabled Active']).toMatchObject({ confidence: 'LOW', risk: 'HIGH' });
+    expect(byName['Fay Both']).toMatchObject({
+      seats: 0,
+      blockingReasons: ['KEEP_GROUP_ASSIGNMENT'],
+    });
+    expect(byName['-']?.evidence).toContainEqual({ label: 'Reason', value: 'NOT_IN_REPORT' });
+  });
+
+  it('carries the PRD 7.1 evidence object, tied to the snapshot it read', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    const snapshot = (await connectionRow(setup.connectionId))?.current_sync_run_id;
+    const [first] = (
+      await recommendationsOf(setup, run.body.id, '?ruleCode=OPT-002&limit=1').expect(200)
+    ).body.data;
+    expect(first).toMatchObject({
+      ruleCode: 'OPT-002',
+      ruleVersion: 1,
+      connectionId: setup.connectionId,
+      sourceSnapshotId: snapshot,
+      activityAsOf: microsoft.reportRefreshDate,
+      targetType: 'USER',
+      user: { objectId: oid(2), displayName: 'Bob Idle' },
+      status: 'NEW',
+      potentialMonthly: null,
+      realizableMonthly: null,
+      currency: 'INR',
+      billingRealization: null,
+    });
+
+    // A newer sync doesn't change an existing assessment.
+    microsoft.setUsers(setup.tenantId, []);
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/sync-runs`)
+      .set(headers(setup))
+      .expect(200);
+    await engine().runOnce();
+    const again = await recommendationsOf(setup, run.body.id, '?ruleCode=OPT-002').expect(200);
+    expect(again.body.data.map((r: Recommendation) => r.user?.displayName)).toEqual([
+      'Bob Idle',
+      'Cy Group',
+    ]);
+  });
+
+  it('applies the organization’s inactivity threshold, guarded and audited', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    expect(
+      (await api().get('/v1/optimization-policy').set(headers(setup)).expect(200)).body,
+    ).toEqual({
+      inactiveDays: 90,
+      version: null,
+    });
+    const saved = await api()
+      .put('/v1/optimization-policy')
+      .set(headers(setup))
+      .send({ inactiveDays: 30, version: null })
+      .expect(200);
+    expect(saved.body).toEqual({ inactiveDays: 30, version: 1 });
+    await api()
+      .put('/v1/optimization-policy')
+      .set(headers(setup))
+      .send({ inactiveDays: 60, version: null })
+      .expect(409);
+    await api()
+      .put('/v1/optimization-policy')
+      .set(headers(setup))
+      .send({ inactiveDays: 45, version: 1 })
+      .expect(400);
+
+    const run = await startRun(setup).expect(201);
+    expect(run.body.inactiveDays).toBe(30);
+    const inactive = await allRecommendations(setup, run.body.id, '?ruleCode=OPT-002');
+    // Ida, 45 days without activity, counts at 30 days but didn't at 90.
+    expect(inactive.map((r) => r.user?.displayName)).toEqual([
+      'Bob Idle',
+      'Cy Group',
+      'Ida Recent',
+    ]);
+    const actions = (await fixtures.auditEvents(setup.organizationId)).map((e) => e.action);
+    expect(actions).toEqual(
+      expect.arrayContaining(['optimization.policy_updated', 'optimization.run_completed']),
+    );
+  });
+
+  it('OPT-008: missing or old activity gives insufficient evidence, never inactivity', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    microsoft.consent(setup.tenantId, [
+      'LicenseAssignment.Read.All',
+      'User.Read.All',
+      'Organization.Read.All',
+    ]);
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/sync-runs`)
+      .set(headers(setup))
+      .expect(200);
+    await engine().runOnce();
+    const blind = await startRun(setup).expect(201);
+    expect(blind.body.rules.map((r: { ruleCode: string }) => r.ruleCode)).not.toContain('OPT-002');
+    const [evidence] = await allRecommendations(setup, blind.body.id, '?ruleCode=OPT-008');
+    expect(evidence).toMatchObject({ seats: 6, blockingReasons: ['INSUFFICIENT_EVIDENCE'] });
+    expect(evidence?.evidence).toContainEqual({ label: 'Reason', value: 'PERMISSION_MISSING' });
+
+    // A report more than a week old can't show who is inactive now.
+    microsoft.consent(setup.tenantId);
+    microsoft.reportRefreshDate = beforeReport(30);
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/sync-runs`)
+      .set(headers(setup))
+      .expect(200);
+    await engine().runOnce();
+    const stale = await startRun(setup).expect(201);
+    expect(stale.body.rules.map((r: { ruleCode: string }) => r.ruleCode)).not.toContain('OPT-002');
+    const [old] = await allRecommendations(setup, stale.body.id, '?ruleCode=OPT-008');
+    expect(old?.evidence).toContainEqual({ label: 'Reason', value: 'STALE_REPORT' });
+  });
+
+  it('keeps each assessment’s recommendations and cursors apart', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const first = await startRun(setup).expect(201);
+    await api()
+      .put('/v1/optimization-policy')
+      .set(headers(setup))
+      .send({ inactiveDays: 30, version: null })
+      .expect(200);
+    const second = await startRun(setup).expect(201);
+    expect(second.body.recommendationCount).toBe(first.body.recommendationCount + 1);
+
+    const ids = async (runId: string) =>
+      (await recommendationsOf(setup, runId, '?limit=200').expect(200)).body.data.map(
+        (r: { id: string }) => r.id,
+      ) as string[];
+    const firstIds = await ids(first.body.id);
+    const secondIds = await ids(second.body.id);
+    expect(firstIds).toHaveLength(first.body.recommendationCount);
+    expect(secondIds).toHaveLength(second.body.recommendationCount);
+    expect(firstIds.filter((id) => secondIds.includes(id))).toEqual([]);
+
+    // A cursor from one assessment means nothing in another.
+    await recommendationsOf(setup, first.body.id, `?cursor=${secondIds[0]}`).expect(400);
+  });
+
+  it('pages by rule and name, and refuses a forged cursor', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    const paged = await allRecommendations(setup, run.body.id, '?limit=2');
+    const whole = await allRecommendations(setup, run.body.id);
+    expect(paged.map(brief)).toEqual(whole.map(brief));
+    await recommendationsOf(setup, run.body.id, `?cursor=${oid(55)}`).expect(400);
+    await recommendationsOf(setup, run.body.id, '?ruleCode=SAVE-1').expect(400);
+  });
+
+  it('needs a complete sync, optimization.run to start, and stays within the organization', async () => {
+    const setup = await connected();
+    const empty = await startRun(setup).expect(409);
+    expect(empty.body.error.code).toBe('NO_DATA');
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+
+    const auditor = await memberAs(setup, 'business_auditor');
+    await api()
+      .post('/v1/optimization-runs')
+      .set(auditor)
+      .send({ connectionId: setup.connectionId })
+      .expect(403);
+    await api().get(`/v1/optimization-runs/${run.body.id}`).set(auditor).expect(200);
+    await api()
+      .put('/v1/optimization-policy')
+      .set(auditor)
+      .send({ inactiveDays: 30, version: null })
+      .expect(403);
+    const listed = await api()
+      .get(`/v1/optimization-runs?connectionId=${setup.connectionId}`)
+      .set(auditor)
+      .expect(200);
+    expect(listed.body.data.map((r: { id: string }) => r.id)).toEqual([run.body.id]);
+
+    const other = await connected();
+    await api().get(`/v1/optimization-runs/${run.body.id}`).set(headers(other)).expect(404);
+    await recommendationsOf(other, run.body.id).expect(404);
+    await api()
+      .post('/v1/optimization-runs')
+      .set(headers(other))
+      .send({ connectionId: setup.connectionId })
+      .expect(404);
+  });
+
+  it('keeps assessments away from the worker role and requests with no tenant', async () => {
+    for (const table of ['optimization_policies', 'optimization_runs', 'recommendations']) {
       const { rows } = await fixtures.admin.query<{ allowed: boolean }>(
         `SELECT has_table_privilege('unyzo_worker', $1, 'SELECT') AS allowed`,
         [table],

@@ -358,3 +358,50 @@ export const tenantSkus = pgTable('tenant_skus', {
   lockedOutUnits: integer('locked_out_units').notNull(),
   consumedUnits: integer('consumed_units').notNull(),
 });
+
+export type Level = 'LOW' | 'MEDIUM' | 'HIGH';
+export type RecommendationStatus = 'NEW' | 'REVIEW' | 'APPROVED' | 'REJECTED' | 'APPLIED';
+
+export const optimizationPolicies = pgTable('optimization_policies', {
+  organizationId: uuid('organization_id').primaryKey(),
+  inactiveDays: integer('inactive_days').notNull().default(90),
+  version: integer('version').notNull().default(1),
+  updatedByUserId: uuid('updated_by_user_id'),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const optimizationRuns = pgTable('optimization_runs', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  syncRunId: uuid('sync_run_id').notNull(),
+  requestedByUserId: uuid('requested_by_user_id'),
+  inactiveDays: integer('inactive_days').notNull(),
+  activityStatus: text('activity_status'),
+  activityReportDate: date('activity_report_date', { mode: 'string' }),
+  ruleVersions: jsonb('rule_versions').notNull().$type<Record<string, number>>(),
+  recommendationCount: integer('recommendation_count').notNull(),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+});
+
+export const recommendations = pgTable('recommendations', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  optimizationRunId: uuid('optimization_run_id').notNull(),
+  ruleCode: text('rule_code').notNull(),
+  ruleVersion: integer('rule_version').notNull(),
+  targetType: text('target_type').notNull().$type<'USER' | 'SKU' | 'CONNECTION'>(),
+  providerUserObjectId: uuid('provider_user_object_id'),
+  skuId: uuid('sku_id'),
+  seats: integer('seats').notNull(),
+  confidence: text('confidence').notNull().$type<Level>(),
+  risk: text('risk').notNull().$type<Level>(),
+  status: text('status').notNull().default('NEW').$type<RecommendationStatus>(),
+  evidence: jsonb('evidence').notNull().$type<{ label: string; value: string }[]>(),
+  blockingReasons: text('blocking_reasons')
+    .array()
+    .notNull()
+    .default(sql`'{}'`),
+  sortKey: text('sort_key').notNull().default(''),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+});

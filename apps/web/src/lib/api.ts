@@ -360,3 +360,30 @@ export interface PriceBookEntry {
   effectiveFrom: string;
   createdAt: string;
 }
+
+export interface OptimizationRun {
+  id: string;
+  connectionId: string;
+  sourceSnapshotId: string;
+  createdAt: string;
+  inactiveDays: number;
+  activity: { status: string | null; reportDate: string | null };
+  ruleVersions: Record<string, number>;
+  recommendationCount: number;
+  rules: { ruleCode: string; count: number; seats: number }[];
+}
+
+export interface Recommendation {
+  id: string;
+  ruleCode: string;
+  ruleVersion: number;
+  targetType: 'USER' | 'SKU' | 'CONNECTION';
+  user: { objectId: string; displayName: string | null; userPrincipalName: string } | null;
+  sku: { skuId: string; skuPartNumber: string | null } | null;
+  seats: number;
+  confidence: 'LOW' | 'MEDIUM' | 'HIGH';
+  risk: 'LOW' | 'MEDIUM' | 'HIGH';
+  status: string;
+  evidence: { label: string; value: string }[];
+  blockingReasons: string[];
+}

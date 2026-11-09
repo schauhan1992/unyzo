@@ -25,6 +25,7 @@
     "@unyzo/database": "workspace:*",
     "@unyzo/feature-flags": "workspace:*",
     "@unyzo/inventory": "workspace:*",
+    "@unyzo/optimization": "workspace:*",
     "@unyzo/microsoft-graph": "workspace:*",
     "@unyzo/tenancy": "workspace:*",
     "drizzle-orm": "^0.45.4",

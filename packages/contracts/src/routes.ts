@@ -191,6 +191,72 @@ const priceBookEntry = z.strictObject({
   createdAt: timestamp,
 });
 
+/** Must match BLOCKING_REASONS in @unyzo/optimization: a unit test keeps them equal. */
+export const BLOCKING_REASON_CODES = [
+  'SEAT_REDUCTION_DEPENDS_ON_TERMS',
+  'CHECK_LEAVE_RETENTION_SECURITY',
+  'CHECK_MAILBOX_AND_LEGAL_HOLD',
+  'INHERITED_FROM_GROUP',
+  'KEEP_GROUP_ASSIGNMENT',
+  'INSUFFICIENT_EVIDENCE',
+] as const;
+
+const level = z.enum(['LOW', 'MEDIUM', 'HIGH']);
+const ruleCode = z.string().regex(/^OPT-\d{3}$/);
+
+const optimizationRunView = z.strictObject({
+  id: z.uuid(),
+  connectionId: z.uuid(),
+  // The sync snapshot every recommendation in the run was read from.
+  sourceSnapshotId: z.uuid(),
+  createdAt: timestamp,
+  inactiveDays: z.number().int(),
+  activity: z.strictObject({
+    status: z.string().nullable(),
+    reportDate: z.iso.date().nullable(),
+  }),
+  ruleVersions: z.record(z.string(), z.number().int()),
+  recommendationCount: z.number().int().min(0),
+  rules: z.array(
+    z.strictObject({
+      ruleCode,
+      count: z.number().int().min(0),
+      seats: z.number().int().min(0),
+    }),
+  ),
+});
+
+/** The recommendation evidence object of PRD section 7.1 (ADR-016). */
+const recommendationView = z.strictObject({
+  id: z.uuid(),
+  ruleCode,
+  ruleVersion: z.number().int().min(1),
+  connectionId: z.uuid(),
+  sourceSnapshotId: z.uuid(),
+  activityAsOf: z.iso.date().nullable(),
+  targetType: z.enum(['USER', 'SKU', 'CONNECTION']),
+  user: z
+    .strictObject({
+      objectId: microsoftId,
+      displayName: z.string().nullable(),
+      userPrincipalName: z.string(),
+    })
+    .nullable(),
+  sku: z.strictObject({ skuId: microsoftId, skuPartNumber: z.string().nullable() }).nullable(),
+  seats: z.number().int().min(0),
+  confidence: level,
+  risk: level,
+  status: z.enum(['NEW', 'REVIEW', 'APPROVED', 'REJECTED', 'APPLIED']),
+  // Money comes in Phase 2 slice 4. Until then these are always null.
+  potentialMonthly: money.nullable(),
+  realizableMonthly: money.nullable(),
+  currency,
+  billingRealization: z.string().nullable(),
+  evidence: z.array(z.strictObject({ label: z.string(), value: z.string() })),
+  blockingReasons: z.array(z.enum(BLOCKING_REASON_CODES)),
+  createdAt: timestamp,
+});
+
 const connectionId = { connectionId: z.uuid() };
 
 /** The users list's filters, shared by its CSV export. */
@@ -793,6 +859,109 @@ export const routes = {
     params: { entryId: z.uuid() },
     response: null,
     errors: [{ status: 404, description: 'No such price in this organization' }],
+  }),
+
+  startOptimizationRun: defineRoute({
+    id: 'startOptimizationRun',
+    method: 'POST',
+    path: '/v1/optimization-runs',
+    summary:
+      'Run every optimization rule over a connection’s last complete sync. Changes nothing in Microsoft 365. Audited',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'optimization.run' },
+    status: 201,
+    body: z.strictObject({ connectionId: z.uuid() }),
+    bodyRequired: true,
+    response: optimizationRunView,
+    errors: [
+      { status: 404, description: 'No such connection in this organization' },
+      { status: 409, description: 'NO_DATA: no complete sync to assess' },
+    ],
+  }),
+
+  listOptimizationRuns: defineRoute({
+    id: 'listOptimizationRuns',
+    method: 'GET',
+    path: '/v1/optimization-runs',
+    summary: 'A connection’s recent assessments, newest first',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'optimization.read' },
+    status: 200,
+    query: z.strictObject({ connectionId: z.uuid() }),
+    response: z.strictObject({ data: z.array(optimizationRunView) }),
+  }),
+
+  getOptimizationRun: defineRoute({
+    id: 'getOptimizationRun',
+    method: 'GET',
+    path: '/v1/optimization-runs/{runId}',
+    summary: 'One assessment, with its counts by rule',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'optimization.read' },
+    status: 200,
+    params: { runId: z.uuid() },
+    response: optimizationRunView,
+    errors: [{ status: 404, description: 'No such assessment in this organization' }],
+  }),
+
+  listRecommendations: defineRoute({
+    id: 'listRecommendations',
+    method: 'GET',
+    path: '/v1/optimization-runs/{runId}/recommendations',
+    summary: 'An assessment’s recommendations, by rule then name, with their evidence',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'optimization.read' },
+    status: 200,
+    params: { runId: z.uuid() },
+    query: z.strictObject({
+      ruleCode: ruleCode.optional(),
+      limit: z.coerce.number().int().min(1).max(200).default(50),
+      // The last recommendation's ID from the previous page.
+      cursor: z.uuid().optional(),
+    }),
+    response: z.strictObject({
+      data: z.array(recommendationView),
+      nextCursor: z.uuid().nullable(),
+    }),
+    errors: [
+      { status: 400, description: 'VALIDATION_FAILED: a bad query or cursor' },
+      { status: 404, description: 'No such assessment in this organization' },
+    ],
+  }),
+
+  getOptimizationPolicy: defineRoute({
+    id: 'getOptimizationPolicy',
+    method: 'GET',
+    path: '/v1/optimization-policy',
+    summary: 'How many days without activity counts as inactive',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'optimization.read' },
+    status: 200,
+    response: z.strictObject({
+      inactiveDays: z.union([z.literal(30), z.literal(60), z.literal(90)]),
+      // Null until the organization changes the default.
+      version: z.number().int().min(1).nullable(),
+    }),
+  }),
+
+  setOptimizationPolicy: defineRoute({
+    id: 'setOptimizationPolicy',
+    method: 'PUT',
+    path: '/v1/optimization-policy',
+    summary: 'Change the inactivity threshold. Applies to the next assessment. Audited',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'optimization.run' },
+    status: 200,
+    body: z.strictObject({
+      inactiveDays: z.union([z.literal(30), z.literal(60), z.literal(90)]),
+      version: z.number().int().min(1).nullable(),
+    }),
+    bodyRequired: true,
+    response: z.strictObject({
+      inactiveDays: z.union([z.literal(30), z.literal(60), z.literal(90)]),
+      version: z.number().int().min(1).nullable(),
+    }),
+    errors: [{ status: 409, description: 'VERSION_CONFLICT: someone else changed it first' }],
   }),
 
   inventorySummary: defineRoute({
