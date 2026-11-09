@@ -8,8 +8,8 @@ export const FEATURE_FLAGS = {
     inUse: true,
   },
   microsoft_connect: {
-    description: 'Connecting a Microsoft 365 tenant (Phase 1).',
-    inUse: false,
+    description: 'Connecting a Microsoft 365 tenant for read-only license inventory.',
+    inUse: true,
   },
   partner_portal: {
     description: 'Partner relationships and the customer portfolio (Phase 3).',

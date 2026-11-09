@@ -46,6 +46,15 @@ const flagOverride = z.strictObject({
   enabled: z.boolean(),
 });
 
+const connection = z.strictObject({
+  id: z.uuid(),
+  provider: z.literal('MICROSOFT_365'),
+  tenantId: z.uuid(),
+  status: z.enum(['ACTIVE', 'DEGRADED', 'REVOKED', 'DISCONNECTED']),
+  connectedAt: timestamp,
+  lastVerifiedAt: timestamp,
+});
+
 export const routes = {
   health: defineRoute({
     id: 'getHealth',
@@ -341,6 +350,58 @@ export const routes = {
     params: { key: flagKey, id: z.uuid() },
     response: null,
     errors: [{ status: 404, description: 'No such override for this flag' }],
+  }),
+
+  listConnections: defineRoute({
+    id: 'listConnections',
+    method: 'GET',
+    path: '/v1/connections',
+    summary: 'Microsoft 365 connections of the selected organization',
+    tag: 'Connections',
+    access: { kind: 'permission', permission: 'connection.read' },
+    status: 200,
+    response: z.strictObject({ data: z.array(connection) }),
+  }),
+
+  startMicrosoftConsent: defineRoute({
+    id: 'startMicrosoftConsent',
+    method: 'POST',
+    path: '/v1/connections/microsoft/consent-session',
+    summary: 'Begin read-only admin consent for the signed-in user’s Microsoft 365 tenant',
+    tag: 'Connections',
+    access: { kind: 'permission', permission: 'connection.authorize' },
+    status: 200,
+    response: z.strictObject({ consentUrl: z.url(), flowSecret: z.string() }),
+    errors: [
+      { status: 403, description: 'FEATURE_DISABLED or MICROSOFT_ACCOUNT_REQUIRED' },
+      { status: 503, description: 'MICROSOFT_NOT_CONFIGURED' },
+    ],
+  }),
+
+  completeMicrosoftConsent: defineRoute({
+    id: 'completeMicrosoftConsent',
+    method: 'POST',
+    path: '/v1/connections/microsoft/callback',
+    summary: 'Verify the consented tenant and create or reactivate its connection',
+    tag: 'Connections',
+    access: { kind: 'permission', permission: 'connection.authorize' },
+    status: 200,
+    body: z.strictObject({
+      tenantId: z.string().min(1).max(64),
+      state: z.string().min(1).max(200),
+      flowSecret: z.string().min(1).max(200),
+    }),
+    bodyRequired: true,
+    response: connection,
+    errors: [
+      {
+        status: 403,
+        description: 'TENANT_MISMATCH, MICROSOFT_ACCOUNT_REQUIRED or FEATURE_DISABLED',
+      },
+      { status: 409, description: 'TENANT_ALREADY_CONNECTED to another organization' },
+      { status: 502, description: 'MICROSOFT_UNAVAILABLE' },
+      { status: 503, description: 'MICROSOFT_NOT_CONFIGURED' },
+    ],
   }),
 } as const;
 

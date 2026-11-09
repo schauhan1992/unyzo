@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { recordPlatformAllowed } from '@unyzo/auditing';
-import { featureFlagOverrides, featureFlags } from '@unyzo/database';
+import { featureFlagOverrides, featureFlags, organizations } from '@unyzo/database';
 import {
   evaluateFlag,
   FEATURE_FLAGS,
@@ -52,6 +52,22 @@ export class FeatureFlagsService {
   /** For a signed-in user before any organization exists, such as when creating one. */
   isEnabledForUser(userId: string, key: FeatureFlagKey, target: FlagTarget): Promise<boolean> {
     return withUserTransaction(this.pool, userId, (db) => readFlag(db, key, target));
+  }
+
+  /** Whether a flag applies to the tenant's organization, using its country and type. */
+  isEnabledForTenant(tenant: TrustedTenantContext, key: FeatureFlagKey): Promise<boolean> {
+    return withTenantTransaction(this.pool, tenant, async (db) => {
+      const [organization] = await db
+        .select({ countryCode: organizations.countryCode, type: organizations.type })
+        .from(organizations)
+        .where(eq(organizations.id, tenant.organizationId));
+      if (!organization) return false;
+      return readFlag(db, key, {
+        organizationId: tenant.organizationId,
+        countryCode: organization.countryCode,
+        organizationType: organization.type,
+      });
+    });
   }
 
   /** Only features that have shipped are reported, so that a UI cannot offer one that isn't built. */
