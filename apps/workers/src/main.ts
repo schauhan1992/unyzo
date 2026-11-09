@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { InventorySyncEngine } from '@unyzo/inventory';
+import { InventorySyncEngine, purgeInactiveInventory } from '@unyzo/inventory';
 import { GraphClient } from '@unyzo/microsoft-graph';
 import { OutboxDispatcher } from '@unyzo/outbox';
 import { assertRlsEnforceable } from '@unyzo/tenancy';
@@ -59,9 +59,11 @@ while (!stop.signal.aborted) {
     if (Date.now() - lastHousekeeping > HOUSEKEEPING_EVERY_MS) {
       const purgedEvents = await dispatcher.purgeDelivered(KEEP_DELIVERED_MS);
       const purgedRuns = sync ? await sync.purge() : 0;
+      // Plan D7: always runs, even without the inventory app configured.
+      const purgedInactive = await purgeInactiveInventory(workerPool);
       lastHousekeeping = Date.now();
-      if (purgedEvents + purgedRuns > 0)
-        log('info', 'Purged old records', { purgedEvents, purgedRuns });
+      if (purgedEvents + purgedRuns + purgedInactive > 0)
+        log('info', 'Purged old records', { purgedEvents, purgedRuns, purgedInactive });
     }
     if (sync && Date.now() - lastSchedule > SCHEDULE_EVERY_MS) {
       const queued = await sync.scheduleDue();

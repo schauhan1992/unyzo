@@ -1,15 +1,15 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AppShell } from '@/components/app-shell';
+import { InventoryState } from '@/components/inventory-state';
 import { FailureNotice, Notice } from '@/components/states';
-import { SYNC_ERRORS } from '@/lib/sync-errors';
-import { apiRequest, loadSession, type Connection, type LicenseInventory } from '@/lib/api';
-
-const STALE_AFTER_MS = 48 * 60 * 60_000;
-
-function formatDate(value: string): string {
-  return new Date(value).toLocaleString('en-GB', { timeZone: 'UTC' }) + ' UTC';
-}
+import {
+  apiRequest,
+  loadSession,
+  primaryConnection,
+  type Connection,
+  type LicenseInventory,
+} from '@/lib/api';
 
 export default async function LicensesPage() {
   const session = await loadSession();
@@ -30,21 +30,14 @@ export default async function LicensesPage() {
   if (connections.kind === 'unauthenticated') redirect('/sign-in');
   // One Microsoft 365 tenant per organization is the normal case. Show the live one first.
   const connection =
-    connections.kind === 'ok'
-      ? (connections.data.data.find((c) => c.status === 'ACTIVE' || c.status === 'DEGRADED') ??
-        connections.data.data[0])
-      : undefined;
+    connections.kind === 'ok' ? primaryConnection(connections.data.data) : undefined;
   const inventory = connection
     ? await apiRequest<LicenseInventory>(`/v1/connections/${connection.id}/licenses`, {
         organizationId,
       })
     : null;
   if (inventory?.kind === 'unauthenticated') redirect('/sign-in');
-
-  const stale =
-    inventory?.kind === 'ok' &&
-    inventory.data.syncedAt !== null &&
-    Date.now() - new Date(inventory.data.syncedAt).getTime() > STALE_AFTER_MS;
+  const inactive = connection?.status === 'DISCONNECTED' || connection?.status === 'REVOKED';
 
   return (
     <AppShell me={me} organizationId={organizationId}>
@@ -64,27 +57,13 @@ export default async function LicensesPage() {
         ) : null
       ) : (
         <>
-          {inventory.data.syncedAt ? (
-            <p className="freshness">
-              As of <strong>{formatDate(inventory.data.syncedAt)}</strong>, from the last complete
-              sync.
-            </p>
-          ) : null}
-          {inventory.data.lastSyncError ? (
-            <Notice title="The latest sync didn’t complete" tone="warning">
-              {SYNC_ERRORS[inventory.data.lastSyncError] ?? 'The last sync failed.'}{' '}
-              {inventory.data.syncedAt
-                ? 'The figures below are from the last sync that did complete.'
-                : null}
-            </Notice>
-          ) : null}
-          {stale ? (
-            <Notice title="This data may be out of date" tone="warning">
-              The last complete sync was more than two days ago.
-            </Notice>
-          ) : null}
+          <InventoryState
+            connection={connection}
+            syncedAt={inventory.data.syncedAt}
+            noun="licenses"
+          />
 
-          {!inventory.data.syncedAt ? (
+          {inactive && !inventory.data.syncedAt ? null : !inventory.data.syncedAt ? (
             <Notice title="The first sync hasn’t finished yet">
               {inventory.data.lastSyncError
                 ? 'It will appear here once a sync completes.'

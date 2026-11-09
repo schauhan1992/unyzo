@@ -55,6 +55,9 @@ const connection = z.strictObject({
   lastVerifiedAt: timestamp,
   lastSyncedAt: timestamp.nullable(),
   lastSyncError: z.string().nullable(),
+  // When it was disconnected or its access was removed. Its data is deleted 30 days later (D7).
+  inactiveSince: timestamp.nullable(),
+  dataDeletedAfter: timestamp.nullable(),
 });
 
 const syncRun = z.strictObject({
@@ -461,6 +464,21 @@ export const routes = {
     ],
   }),
 
+  disconnectConnection: defineRoute({
+    id: 'disconnectConnection',
+    method: 'POST',
+    path: '/v1/connections/{connectionId}/disconnect',
+    summary:
+      'Stop syncing a connection. Its data stays visible, marked as disconnected, and is deleted after 30 days',
+    tag: 'Connections',
+    access: { kind: 'permission', permission: 'connection.authorize' },
+    status: 200,
+    params: { connectionId: z.uuid() },
+    body: z.strictObject({}).optional(),
+    response: connection,
+    errors: [{ status: 404, description: 'No such connection in this organization' }],
+  }),
+
   requestSync: defineRoute({
     id: 'requestSync',
     method: 'POST',
@@ -529,6 +547,12 @@ export const routes = {
       cursor: z.string().max(64).optional(),
       // Only users holding this license, directly or from a group.
       skuId: microsoftId.optional(),
+      // Part of a name or user principal name, ignoring case.
+      q: z.string().trim().min(2).max(100).optional(),
+      account: z.enum(['enabled', 'disabled']).optional(),
+      licensed: z.enum(['yes', 'no']).optional(),
+      // Users holding at least one license from this source (with skuId: that license).
+      source: z.enum(['DIRECT', 'GROUP']).optional(),
     }),
     response: z.strictObject({
       connectionId: z.uuid(),
@@ -542,6 +566,45 @@ export const routes = {
       { status: 400, description: 'VALIDATION_FAILED: a bad query or pagination cursor' },
       { status: 404, description: 'No such connection in this organization' },
     ],
+  }),
+
+  inventorySummary: defineRoute({
+    id: 'getInventorySummary',
+    method: 'GET',
+    path: '/v1/connections/{connectionId}/summary',
+    summary: 'License and user totals from the last complete sync, for the dashboard',
+    tag: 'Licenses',
+    access: { kind: 'permission', permission: 'license.read' },
+    status: 200,
+    params: connectionId,
+    response: z.strictObject({
+      connectionId: z.uuid(),
+      connectionStatus: connection.shape.status,
+      syncedAt: timestamp.nullable(),
+      lastSyncError: z.string().nullable(),
+      // Null until a sync completes, and again once an inactive connection's data is deleted.
+      licenses: z
+        .strictObject({
+          products: z.number().int().min(0),
+          purchased: z.number().int().min(0),
+          assigned: z.number().int().min(0),
+          // Unassigned licenses, not counting products that are over-assigned.
+          available: z.number().int().min(0),
+          overAssignedProducts: z.number().int().min(0),
+        })
+        .nullable(),
+      users: z
+        .strictObject({
+          total: z.number().int().min(0),
+          disabled: z.number().int().min(0),
+          licensed: z.number().int().min(0),
+          disabledWithLicenses: z.number().int().min(0),
+          withInheritedLicenses: z.number().int().min(0),
+          withLicenseErrors: z.number().int().min(0),
+        })
+        .nullable(),
+    }),
+    errors: [{ status: 404, description: 'No such connection in this organization' }],
   }),
 } as const;
 

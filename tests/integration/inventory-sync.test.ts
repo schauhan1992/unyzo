@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createApp, loadConfig } from '@unyzo/api';
-import { InventorySyncEngine, queueSync, USERS_FIRST_PAGE } from '@unyzo/inventory';
+import {
+  InventorySyncEngine,
+  purgeInactiveInventory,
+  queueSync,
+  USERS_FIRST_PAGE,
+} from '@unyzo/inventory';
 import { GraphClient } from '@unyzo/microsoft-graph';
 import { withSystemTenantTransaction } from '@unyzo/tenancy';
 import pg from 'pg';
@@ -1081,5 +1086,325 @@ describe('users database protection', () => {
         [randomUUID(), b.organizationId, b.connectionId, aRun?.id, oid(1), VISIO],
       ),
     ).rejects.toMatchObject({ code: '23503' });
+  });
+});
+
+// Slice 4 (ADR-012): disconnect, reconnect, deleting inactive data, the dashboard summary and filters.
+
+const DAY_MS = 24 * 60 * 60_000;
+
+const disconnect = (setup: Setup) =>
+  api().post(`/v1/connections/${setup.connectionId}/disconnect`).set(headers(setup)).send({});
+
+/** Runs the consent flow again for an organization's existing tenant. */
+async function reconnect(setup: Setup) {
+  const started = await api()
+    .post('/v1/connections/microsoft/consent-session')
+    .set(headers(setup))
+    .expect(200);
+  const state = new URL(started.body.consentUrl).searchParams.get('state');
+  return api()
+    .post('/v1/connections/microsoft/callback')
+    .set(headers(setup))
+    .send({ tenantId: setup.tenantId, state, flowSecret: started.body.flowSecret });
+}
+
+/** The AT-009 tenant: two products, one over-assigned, and four users of every kind. */
+async function syncedSample(setup: Setup) {
+  await isolateRuns(setup);
+  microsoft.setSkus(setup.tenantId, [
+    sku(E3, 'SPE_E3', { enabled: 10, consumed: 3 }),
+    sku(VISIO, 'VISIOCLIENT', { enabled: 2, consumed: 3 }),
+  ]);
+  microsoft.setUsers(setup.tenantId, [
+    user(oid(1), 'Ann Diaz', [
+      { skuId: E3 },
+      { skuId: VISIO, group: GROUP, state: 'Error', error: 'CountViolation' },
+    ]),
+    user(oid(2), 'Bob Lee', [{ skuId: E3 }, { skuId: E3, group: GROUP }]),
+    user(oid(3), 'Cy Moss', [], false),
+    user(oid(4), 'Dee Park', [{ skuId: E3 }], false),
+  ]);
+  expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+}
+
+const names = (response: { body: { data: { displayName: string }[] } }) =>
+  response.body.data.map((u) => u.displayName);
+
+describe('disconnecting (UNY-020)', () => {
+  it('stops syncing, keeps the data marked as disconnected, and is audited once', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/sync-runs`)
+      .set(headers(setup))
+      .expect(200);
+
+    const response = await disconnect(setup).expect(200);
+    expect(response.body.status).toBe('DISCONNECTED');
+    const inactiveSince = new Date(response.body.inactiveSince).getTime();
+    expect(Date.now() - inactiveSince).toBeLessThan(60_000);
+    expect(new Date(response.body.dataDeletedAfter).getTime() - inactiveSince).toBe(30 * DAY_MS);
+
+    // The queued sync is cancelled, and no new one can be requested.
+    expect((await runs(setup.connectionId)).at(-1)).toMatchObject({
+      status: 'CANCELLED',
+      error_code: 'CONNECTION_INACTIVE',
+    });
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/sync-runs`)
+      .set(headers(setup))
+      .expect(409);
+    // The last complete data is still there, and says the connection is disconnected.
+    const listed = await licenses(setup);
+    expect(listed.body).toMatchObject({ connectionStatus: 'DISCONNECTED' });
+    expect(listed.body.data).toHaveLength(2);
+    expect((await users(setup).expect(200)).body.data).toHaveLength(4);
+
+    await disconnect(setup).expect(200);
+    const events = (await fixtures.auditEvents(setup.organizationId)).filter(
+      (event) => event.action === 'connection.disconnected',
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      outcome: 'ALLOWED',
+      target_id: setup.connectionId,
+      metadata: { previousStatus: 'ACTIVE', cancelledSyncs: 1, tenantId: setup.tenantId },
+    });
+  });
+
+  it('requires connection.authorize, and the connection to be in this organization', async () => {
+    const setup = await connected();
+    const other = await connected();
+    const auditor = await fixtures.user('Lifecycle auditor');
+    await fixtures.member(setup.organizationId, auditor.id, 'business_auditor');
+    const { token } = await app.get(SessionsService).create(auditor.id, {
+      issuer: 'urn:unyzo:dev',
+      subject: auditor.subject,
+    });
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/disconnect`)
+      .set({ authorization: `Bearer ${token}`, 'x-organization-id': setup.organizationId })
+      .send({})
+      .expect(403);
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/disconnect`)
+      .set(headers(other))
+      .send({})
+      .expect(404);
+    expect((await connectionRow(setup.connectionId))?.status).toBe('ACTIVE');
+  });
+
+  it('stops a sync that is already running at its next page', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setUsers(setup.tenantId, generated(5));
+    microsoft.usersPageSize = 2;
+    const hold = gate();
+    let held = false;
+    microsoft.intercept = async (path) => {
+      if (path.includes('skiptoken') && !held) {
+        held = true;
+        await hold.hold();
+      }
+      return undefined;
+    };
+    const sync = engine();
+    const [run] = await sync.claim();
+    if (!run) throw new Error('expected a run');
+    const outcome = sync.process(run);
+    await hold.reached;
+    await disconnect(setup).expect(200);
+    hold.release();
+    expect(await outcome).toBe('cancelled');
+    expect(await connectionRow(setup.connectionId)).toMatchObject({
+      status: 'DISCONNECTED',
+      current_sync_run_id: null,
+    });
+  });
+});
+
+describe('reconnecting (UNY-020)', () => {
+  it('brings a disconnected tenant back, audited as a reconnection, keeping data until it syncs', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    await disconnect(setup).expect(200);
+
+    const response = await reconnect(setup);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      id: setup.connectionId,
+      status: 'ACTIVE',
+      inactiveSince: null,
+      dataDeletedAfter: null,
+    });
+    expect((await fixtures.auditEvents(setup.organizationId)).at(-1)).toMatchObject({
+      action: 'connection.reconnected',
+      outcome: 'ALLOWED',
+      metadata: { previousStatus: 'DISCONNECTED', tenantId: setup.tenantId },
+    });
+    expect((await runs(setup.connectionId)).at(-1)).toMatchObject({
+      trigger: 'CONNECTED',
+      status: 'QUEUED',
+    });
+    // Until the new sync finishes, the previous data is still shown.
+    expect((await licenses(setup)).body.data).toHaveLength(2);
+  });
+
+  it('AT-006: reconnects after Microsoft access was removed, with no credentials exposed', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.revoke(setup.tenantId);
+    await engine().runOnce();
+    const revoked = await api().get('/v1/connections').set(headers(setup)).expect(200);
+    expect(revoked.body.data[0]).toMatchObject({ status: 'REVOKED' });
+    expect(revoked.body.data[0].inactiveSince).not.toBeNull();
+
+    // Still revoked in Microsoft: reconnecting is refused, and nothing changes.
+    expect((await reconnect(setup)).status).toBe(400);
+    expect((await connectionRow(setup.connectionId))?.status).toBe('REVOKED');
+
+    microsoft.consent(setup.tenantId);
+    const response = await reconnect(setup);
+    expect(response.status).toBe(200);
+    expect(response.body.status).toBe('ACTIVE');
+    const text = JSON.stringify(response.body);
+    expect(text).not.toContain(INVENTORY_CLIENT_SECRET);
+    expect(text).not.toContain('fake-graph-token');
+  });
+});
+
+describe('deleting inactive data (plan D7)', () => {
+  it('keeps the 30-day clock from the first time a connection stopped being live', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.revoke(setup.tenantId);
+    await engine().runOnce();
+    await fixtures.admin.query(
+      `UPDATE provider_connections SET inactive_since = now() - interval '10 days' WHERE id = $1`,
+      [setup.connectionId],
+    );
+    const response = await disconnect(setup).expect(200);
+    expect(Date.now() - new Date(response.body.inactiveSince).getTime()).toBeGreaterThan(
+      9 * DAY_MS,
+    );
+  });
+
+  it('deletes the inventory of connections inactive for over 30 days, and nothing else', async () => {
+    const old = await connected();
+    await syncedSample(old);
+    await disconnect(old).expect(200);
+    await fixtures.admin.query(
+      `UPDATE provider_connections SET inactive_since = now() - interval '31 days' WHERE id = $1`,
+      [old.connectionId],
+    );
+    const recent = await connected();
+    await syncedSample(recent);
+    await disconnect(recent).expect(200);
+    const live = await connected();
+    await syncedSample(live);
+    const oldRuns = (await runs(old.connectionId)).map((r) => r.id);
+
+    expect(await purgeInactiveInventory(worker)).toBeGreaterThanOrEqual(oldRuns.length);
+
+    const { rows } = await fixtures.admin.query<{ n: number }>(
+      `SELECT (SELECT count(*) FROM sync_runs WHERE connection_id = $1)
+            + (SELECT count(*) FROM tenant_skus WHERE connection_id = $1)
+            + (SELECT count(*) FROM provider_users WHERE connection_id = $1)
+            + (SELECT count(*) FROM license_assignments WHERE connection_id = $1) AS n`,
+      [old.connectionId],
+    );
+    expect(Number(rows[0]?.n)).toBe(0);
+    // The connection itself stays, for its history, and says its data is gone.
+    expect(await connectionRow(old.connectionId)).toMatchObject({
+      status: 'DISCONNECTED',
+      current_sync_run_id: null,
+    });
+    expect((await licenses(old)).body).toMatchObject({ syncedAt: null, data: [] });
+    expect((await users(old).expect(200)).body).toMatchObject({ syncedAt: null, data: [] });
+
+    expect((await users(recent).expect(200)).body.data).toHaveLength(4);
+    expect((await users(live).expect(200)).body.data).toHaveLength(4);
+  });
+});
+
+describe('the dashboard summary (UNY-019)', () => {
+  const summary = (setup: Setup) =>
+    api().get(`/v1/connections/${setup.connectionId}/summary`).set(headers(setup));
+
+  it('totals the last complete sync', async () => {
+    const setup = await connected();
+    expect((await summary(setup).expect(200)).body).toMatchObject({
+      syncedAt: null,
+      licenses: null,
+      users: null,
+    });
+
+    await syncedSample(setup);
+    const response = await summary(setup).expect(200);
+    expect(response.body.syncedAt).not.toBeNull();
+    expect(response.body.licenses).toEqual({
+      products: 2,
+      purchased: 12,
+      assigned: 6,
+      // E3 has 7 free. VISIO is over-assigned, which doesn't make E3's free licenses fewer.
+      available: 7,
+      overAssignedProducts: 1,
+    });
+    expect(response.body.users).toEqual({
+      total: 4,
+      disabled: 2,
+      licensed: 3,
+      disabledWithLicenses: 1,
+      withInheritedLicenses: 2,
+      withLicenseErrors: 1,
+    });
+  });
+
+  it('stays within the organization', async () => {
+    const setup = await connected();
+    const other = await connected();
+    await api()
+      .get(`/v1/connections/${setup.connectionId}/summary`)
+      .set(headers(other))
+      .expect(404);
+  });
+});
+
+describe('user search and filters', () => {
+  it('searches names and user principal names, as plain text', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    expect(names(await users(setup, '?q=ANN').expect(200))).toEqual(['Ann Diaz']);
+    expect(names(await users(setup, '?q=lee@contoso').expect(200))).toEqual(['Bob Lee']);
+    // % and _ are matched literally, not as wildcards.
+    expect(names(await users(setup, '?q=%25%25').expect(200))).toEqual([]);
+    expect(names(await users(setup, '?q=__').expect(200))).toEqual([]);
+    await users(setup, '?q=a').expect(400);
+  });
+
+  it('filters by account status, licensing and license source, and combines filters', async () => {
+    const setup = await connected();
+    await syncedSample(setup);
+    expect(names(await users(setup, '?account=disabled').expect(200))).toEqual([
+      'Cy Moss',
+      'Dee Park',
+    ]);
+    expect(names(await users(setup, '?licensed=no').expect(200))).toEqual(['Cy Moss']);
+    expect(names(await users(setup, '?account=disabled&licensed=yes').expect(200))).toEqual([
+      'Dee Park',
+    ]);
+    expect(names(await users(setup, '?source=GROUP').expect(200))).toEqual(['Ann Diaz', 'Bob Lee']);
+    expect(names(await users(setup, `?skuId=${VISIO}&source=DIRECT`).expect(200))).toEqual([]);
+    expect(names(await users(setup, `?skuId=${E3}&source=GROUP`).expect(200))).toEqual(['Bob Lee']);
+    await users(setup, '?account=maybe').expect(400);
+
+    // Paging keeps the filter.
+    const first = await users(setup, '?licensed=yes&limit=2').expect(200);
+    const second = await users(
+      setup,
+      `?licensed=yes&limit=2&cursor=${first.body.nextCursor}`,
+    ).expect(200);
+    expect([...names(first), ...names(second)]).toEqual(['Ann Diaz', 'Bob Lee', 'Dee Park']);
   });
 });

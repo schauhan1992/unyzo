@@ -1,7 +1,109 @@
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AppShell } from '@/components/app-shell';
+import { InventoryState } from '@/components/inventory-state';
 import { FailureNotice, Notice } from '@/components/states';
-import { apiRequest, loadSession, type CurrentOrganization, type Member } from '@/lib/api';
+import {
+  apiRequest,
+  loadSession,
+  primaryConnection,
+  type ApiResult,
+  type Connection,
+  type CurrentOrganization,
+  type InventorySummary,
+  type Member,
+} from '@/lib/api';
+
+function Stat({ label, value, href }: { label: string; value: number; href?: string }) {
+  const text = value.toLocaleString('en-GB');
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>{href ? <Link href={href}>{text}</Link> : text}</dd>
+    </div>
+  );
+}
+
+/** License and user totals from the last complete sync, with every inventory state (PRD 9). */
+function Dashboard({
+  connections,
+  connection,
+  summary,
+}: {
+  connections: ApiResult<{ data: Connection[] }> | null;
+  connection: Connection | undefined;
+  summary: ApiResult<InventorySummary> | null;
+}) {
+  if (connections && connections.kind !== 'ok') return <FailureNotice result={connections} />;
+  if (!connection) {
+    return (
+      <Notice title="Connect Microsoft 365 to see your licenses">
+        Unyzo reads your licenses and users with read-only access. Start on the{' '}
+        <Link href="/connections">Connections</Link> page.
+      </Notice>
+    );
+  }
+  if (!summary || summary.kind !== 'ok') {
+    return summary ? <FailureNotice result={summary} /> : null;
+  }
+  const { licenses, users, syncedAt } = summary.data;
+  return (
+    <>
+      <InventoryState connection={connection} syncedAt={syncedAt} noun="figures" />
+      {!licenses || !users ? (
+        connection.status === 'ACTIVE' || connection.status === 'DEGRADED' ? (
+          <Notice title="The first sync hasn’t finished yet">
+            Your licenses and users will appear here once it completes.
+          </Notice>
+        ) : null
+      ) : (
+        <>
+          <section className="panel" aria-labelledby="licenses-heading">
+            <h2 id="licenses-heading">
+              <Link href="/licenses">Licenses</Link>
+            </h2>
+            <dl className="stat-grid">
+              <Stat label="Products" value={licenses.products} />
+              <Stat label="Purchased" value={licenses.purchased} />
+              <Stat label="Assigned" value={licenses.assigned} />
+              <Stat label="Available" value={licenses.available} />
+              <Stat
+                label="Over-assigned products"
+                value={licenses.overAssignedProducts}
+                href="/licenses"
+              />
+            </dl>
+          </section>
+          <section className="panel" aria-labelledby="users-heading">
+            <h2 id="users-heading">
+              <Link href="/users">Users</Link>
+            </h2>
+            <dl className="stat-grid">
+              <Stat label="Users" value={users.total} href="/users" />
+              <Stat label="With a license" value={users.licensed} href="/users?licensed=yes" />
+              <Stat
+                label="Disabled accounts"
+                value={users.disabled}
+                href="/users?account=disabled"
+              />
+              <Stat
+                label="Disabled, still licensed"
+                value={users.disabledWithLicenses}
+                href="/users?account=disabled&licensed=yes"
+              />
+              <Stat
+                label="Licensed through a group"
+                value={users.withInheritedLicenses}
+                href="/users?source=GROUP"
+              />
+              <Stat label="With license errors" value={users.withLicenseErrors} />
+            </dl>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
 
 export default async function OverviewPage() {
   const session = await loadSession();
@@ -34,6 +136,22 @@ export default async function OverviewPage() {
     redirect('/sign-in');
   }
 
+  // The inventory dashboard (UNY-019), for roles that can read licenses.
+  const canReadLicenses =
+    organization.kind === 'ok' && organization.data.permissions.includes('license.read');
+  const connections = canReadLicenses
+    ? await apiRequest<{ data: Connection[] }>('/v1/connections', { organizationId })
+    : null;
+  if (connections?.kind === 'unauthenticated') redirect('/sign-in');
+  const connection =
+    connections?.kind === 'ok' ? primaryConnection(connections.data.data) : undefined;
+  const summary = connection
+    ? await apiRequest<InventorySummary>(`/v1/connections/${connection.id}/summary`, {
+        organizationId,
+      })
+    : null;
+  if (summary?.kind === 'unauthenticated') redirect('/sign-in');
+
   return (
     <AppShell me={me} organizationId={organizationId}>
       {organization.kind === 'ok' ? (
@@ -43,6 +161,9 @@ export default async function OverviewPage() {
             {organization.data.type} · {organization.data.countryCode} ·{' '}
             {organization.data.currency}
           </p>
+          {canReadLicenses ? (
+            <Dashboard connections={connections} connection={connection} summary={summary} />
+          ) : null}
           <section className="panel">
             <h2>What you can do here</h2>
             <ul className="permission-list">

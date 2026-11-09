@@ -7,7 +7,7 @@ import { CurrentTenant } from '../http/request.js';
 import { ZodPipe } from '../http/zod.pipe.js';
 import { InventoryService } from './inventory.service.js';
 
-const { requestSync, connectionStatus, listLicenses, listUsers } = routes;
+const { requestSync, connectionStatus, listLicenses, listUsers, inventorySummary } = routes;
 
 @Controller()
 export class InventoryController {
@@ -45,5 +45,13 @@ export class InventoryController {
     @Query(new ZodPipe(listUsers.query)) query: z.output<typeof listUsers.query>,
   ) {
     return this.inventory.users(tenant, connectionId, query);
+  }
+
+  @Contract(inventorySummary)
+  summary(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('connectionId', new ZodPipe(inventorySummary.params.connectionId)) connectionId: string,
+  ) {
+    return this.inventory.summary(tenant, connectionId);
   }
 }

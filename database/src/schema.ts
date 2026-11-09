@@ -200,6 +200,8 @@ export const providerConnections = pgTable('provider_connections', {
   lastSyncedAt: timestamptz('last_synced_at'),
   currentSyncRunId: uuid('current_sync_run_id'),
   lastSyncError: text('last_sync_error'),
+  // Set by a trigger when the status becomes DISCONNECTED or REVOKED, cleared when live again.
+  inactiveSince: timestamptz('inactive_since'),
 });
 
 export const SYNC_RUN_STATUSES = ['QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'CANCELLED'] as const;

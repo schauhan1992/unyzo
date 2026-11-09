@@ -1,4 +1,4 @@
-import { Body, Controller, Inject } from '@nestjs/common';
+import { Body, Controller, Inject, Param } from '@nestjs/common';
 import { routes } from '@unyzo/contracts';
 import type { TrustedTenantContext } from '@unyzo/tenancy';
 import type { z } from 'zod';
@@ -7,7 +7,7 @@ import { CorrelationId, CurrentActor, CurrentTenant, type Actor } from '../http/
 import { ZodPipe } from '../http/zod.pipe.js';
 import { ConnectionsService } from './connections.service.js';
 
-const { completeMicrosoftConsent } = routes;
+const { completeMicrosoftConsent, disconnectConnection } = routes;
 
 @Controller()
 export class ConnectionsController {
@@ -32,5 +32,16 @@ export class ConnectionsController {
     @CorrelationId() correlationId: string,
   ) {
     return this.connections.complete(tenant, actor, body, correlationId);
+  }
+
+  @Contract(disconnectConnection)
+  disconnect(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('connectionId', new ZodPipe(disconnectConnection.params.connectionId))
+    connectionId: string,
+    @Body(new ZodPipe(disconnectConnection.body)) _body: unknown,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.connections.disconnect(tenant, connectionId, correlationId);
   }
 }

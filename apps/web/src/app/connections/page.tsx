@@ -1,7 +1,12 @@
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AppShell } from '@/components/app-shell';
 import { FailureNotice, Notice } from '@/components/states';
-import { requestSync, startMicrosoftConnection } from '@/lib/connection-actions';
+import {
+  disconnectConnection,
+  requestSync,
+  startMicrosoftConnection,
+} from '@/lib/connection-actions';
 import { SYNC_ERRORS } from '@/lib/sync-errors';
 import { apiRequest, loadSession, type Connection, type CurrentOrganization } from '@/lib/api';
 
@@ -62,7 +67,7 @@ function formatDate(value: string): string {
 export default async function ConnectionsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ error?: string; result?: string }>;
+  searchParams: Promise<{ error?: string; result?: string; disconnect?: string }>;
 }) {
   const session = await loadSession();
   if (session.kind === 'unauthenticated') redirect('/sign-in');
@@ -75,7 +80,7 @@ export default async function ConnectionsPage({
   }
   const { me, organizationId } = session.data;
   if (!organizationId) redirect('/');
-  const { error, result } = await searchParams;
+  const { error, result, disconnect } = await searchParams;
 
   const [organization, connections] = await Promise.all([
     apiRequest<CurrentOrganization>('/v1/organizations/current', { organizationId }),
@@ -91,6 +96,13 @@ export default async function ConnectionsPage({
   const failure = error ? (ERRORS[error] ?? null) : null;
   const canSync =
     organization.kind === 'ok' && organization.data.permissions.includes('connection.authorize');
+  const list = connections.kind === 'ok' ? connections.data.data : [];
+  // The confirmation step: shown only for a connection that can still be disconnected.
+  const confirming = canSync
+    ? list.find((c) => c.id === disconnect && c.status !== 'DISCONNECTED')
+    : undefined;
+  const disconnected =
+    result === 'disconnected' ? list.find((c) => c.status === 'DISCONNECTED') : undefined;
 
   return (
     <AppShell me={me} organizationId={organizationId}>
@@ -108,6 +120,32 @@ export default async function ConnectionsPage({
       {result === 'sync-queued' ? (
         <Notice title="Sync requested">
           It runs in the background. Refresh in a minute to see the result.
+        </Notice>
+      ) : null}
+      {result === 'disconnected' ? (
+        <Notice title="Microsoft 365 is disconnected">
+          Unyzo has stopped syncing.{' '}
+          {disconnected?.dataDeletedAfter
+            ? `The data already synced stays visible until ${formatDate(disconnected.dataDeletedAfter)}, then is deleted. `
+            : null}
+          Unyzo’s read-only access in Microsoft is still approved: to remove it too, delete the
+          Unyzo enterprise application in the Microsoft Entra admin center.
+        </Notice>
+      ) : null}
+      {confirming ? (
+        <Notice title="Disconnect this tenant?" tone="warning">
+          <p>
+            Unyzo will stop syncing tenant <span className="mono">{confirming.tenantId}</span>, and
+            any sync in progress stops. The data already synced stays visible for 30 days, then is
+            deleted. You can reconnect at any time.
+          </p>
+          <div className="inline-actions">
+            <form action={disconnectConnection}>
+              <input type="hidden" name="connectionId" value={confirming.id} />
+              <button type="submit">Yes, disconnect</button>
+            </form>
+            <Link href="/connections">Cancel</Link>
+          </div>
         </Notice>
       ) : null}
       {error ? (
@@ -144,7 +182,19 @@ export default async function ConnectionsPage({
                 {connections.data.data.map((connection) => (
                   <tr key={connection.id}>
                     <td className="mono">{connection.tenantId}</td>
-                    <td>{STATUS_LABELS[connection.status]}</td>
+                    <td>
+                      {STATUS_LABELS[connection.status]}
+                      {connection.dataDeletedAfter ? (
+                        <>
+                          <br />
+                          <span className="muted">
+                            {new Date(connection.dataDeletedAfter).getTime() > Date.now()
+                              ? `Synced data kept until ${formatDate(connection.dataDeletedAfter)}`
+                              : 'Synced data deleted'}
+                          </span>
+                        </>
+                      ) : null}
+                    </td>
                     <td>
                       {connection.lastSyncedAt ? formatDate(connection.lastSyncedAt) : 'Not yet'}
                     </td>
@@ -154,13 +204,27 @@ export default async function ConnectionsPage({
                         : 'None'}
                     </td>
                     <td>
-                      {canSync &&
-                      (connection.status === 'ACTIVE' || connection.status === 'DEGRADED') ? (
-                        <form action={requestSync}>
-                          <input type="hidden" name="connectionId" value={connection.id} />
-                          <button type="submit">Sync now</button>
-                        </form>
-                      ) : null}
+                      <div className="inline-actions">
+                        {canSync &&
+                        (connection.status === 'ACTIVE' || connection.status === 'DEGRADED') ? (
+                          <form action={requestSync}>
+                            <input type="hidden" name="connectionId" value={connection.id} />
+                            <button type="submit">Sync now</button>
+                          </form>
+                        ) : null}
+                        {canConnect && connection.status !== 'ACTIVE' ? (
+                          // Consent again: also how a degraded connection gets missing permissions.
+                          <form action={startMicrosoftConnection}>
+                            <button type="submit">Reconnect</button>
+                          </form>
+                        ) : null}
+                        {canSync && connection.status !== 'DISCONNECTED' ? (
+                          <Link href={`/connections?disconnect=${connection.id}`}>
+                            Disconnect
+                            <span className="visually-hidden"> tenant {connection.tenantId}</span>
+                          </Link>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -170,7 +234,8 @@ export default async function ConnectionsPage({
         </section>
       )}
 
-      {canConnect ? (
+      {/* With an existing connection, each row offers Reconnect instead. */}
+      {canConnect && list.length === 0 ? (
         <form action={startMicrosoftConnection}>
           <button type="submit" className="primary-action connect-action">
             Connect Microsoft 365
