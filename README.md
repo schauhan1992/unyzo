@@ -78,16 +78,18 @@ If your `.env` predates the worker, copy `UNYZO_WORKER_DB_PASSWORD` and `DATABAS
 
 ## Checks
 
-| Command                 | What it does                                        |
-| ----------------------- | --------------------------------------------------- |
-| `pnpm format:check`     | Prettier                                            |
-| `pnpm lint`             | ESLint with strict TypeScript rules                 |
-| `pnpm typecheck`        | TypeScript for all projects                         |
-| `pnpm build`            | Production build of the API, packages and web app   |
-| `pnpm test`             | All tests. Needs `pnpm db:up`                       |
-| `pnpm test:unit`        | Tests that need no database                         |
-| `pnpm test:integration` | API, row-level security and pooled-connection tests |
-| `pnpm test:coverage`    | All tests, with a report in `coverage/`             |
+| Command                 | What it does                                            |
+| ----------------------- | ------------------------------------------------------- |
+| `pnpm format:check`     | Prettier                                                |
+| `pnpm lint`             | ESLint with strict TypeScript rules                     |
+| `pnpm typecheck`        | TypeScript for all projects                             |
+| `pnpm build`            | Production build of the API, packages and web app       |
+| `pnpm test`             | All tests. Needs `pnpm db:up`                           |
+| `pnpm test:unit`        | Tests that need no database                             |
+| `pnpm test:integration` | API, row-level security and pooled-connection tests     |
+| `pnpm test:coverage`    | All tests, with a report in `coverage/`                 |
+| `pnpm openapi:generate` | Regenerate `docs/api/openapi.json` after a route change |
+| `pnpm openapi:check`    | Fail if `docs/api/openapi.json` is out of date          |
 
 Integration tests drop and recreate a database named `unyzo_test`. They refuse to do this on a
 non-local server. Your development database `unyzo` is not touched.
