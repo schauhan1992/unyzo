@@ -19,6 +19,7 @@ import {
   INVENTORY_CLIENT_ID,
   INVENTORY_CLIENT_SECRET,
   sku,
+  subscription,
   user,
 } from '../support/fake-microsoft.js';
 import { appPool, Fixtures, uuidSequence } from '../support/fixtures.js';
@@ -1711,5 +1712,347 @@ describe('user activity (ADR-014)', () => {
     );
     expect(rows[0]?.allowed).toBe(false);
     expect((await app_pool.query('SELECT 1 FROM user_activity_snapshots')).rows).toEqual([]);
+  });
+});
+
+// Phase 2 slice 2 (ADR-015): subscriptions, contract terms and the price book.
+
+const SUB_E3 = '5a5a5a5a-0000-4000-8000-000000000001';
+const SUB_VISIO = '5a5a5a5a-0000-4000-8000-000000000002';
+
+const subscriptionsOf = (setup: Setup) =>
+  api().get(`/v1/connections/${setup.connectionId}/subscriptions`).set(headers(setup));
+
+const putTerms = (setup: Setup, subscriptionId: string, body: Record<string, unknown>) =>
+  api()
+    .put(`/v1/connections/${setup.connectionId}/subscriptions/${subscriptionId}/terms`)
+    .set(headers(setup))
+    .send(body);
+
+const addPrice = (setup: Setup, body: Record<string, unknown>) =>
+  api().post('/v1/price-book').set(headers(setup)).send(body);
+
+/** A member of the setup's organization with only the given role, and their headers. */
+async function memberAs(setup: Setup, role: 'business_auditor' | 'license_manager') {
+  const member = await fixtures.user(`Commercial ${role}`);
+  await fixtures.member(setup.organizationId, member.id, role);
+  const { token } = await app.get(SessionsService).create(member.id, {
+    issuer: 'urn:unyzo:dev',
+    subject: member.subject,
+  });
+  return { authorization: `Bearer ${token}`, 'x-organization-id': setup.organizationId };
+}
+
+async function syncedSubscriptions(setup: Setup) {
+  await isolateRuns(setup);
+  microsoft.setSkus(setup.tenantId, [
+    sku(E3, 'SPE_E3', { enabled: 10, consumed: 4 }),
+    sku(VISIO, 'VISIOCLIENT', { enabled: 3, consumed: 1 }),
+  ]);
+  microsoft.setSubscriptions(setup.tenantId, [
+    subscription(SUB_VISIO, VISIO, 'VISIOCLIENT', {
+      totalLicenses: 3,
+      isTrial: true,
+      nextLifecycleDateTime: null,
+    }),
+    subscription(SUB_E3, E3, 'SPE_E3', {
+      totalLicenses: 10,
+      nextLifecycleDateTime: '2027-03-01T00:00:00Z',
+    }),
+  ]);
+  expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+}
+
+describe('subscriptions (ADR-015)', () => {
+  it('reads each subscription with its renewal date, as a stage of the sync', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    const response = await subscriptionsOf(setup).expect(200);
+    expect(response.body).toMatchObject({
+      subscriptions: { status: 'AVAILABLE', count: 2 },
+      currency: 'INR',
+    });
+    expect(response.body.data).toEqual([
+      {
+        subscriptionId: SUB_E3,
+        commerceSubscriptionId: 'commerce-5a5a5a5a',
+        skuId: E3,
+        skuPartNumber: 'SPE_E3',
+        status: 'Enabled',
+        isTrial: false,
+        totalLicenses: 10,
+        renewsOrEndsAt: '2027-03-01T00:00:00.000Z',
+        terms: null,
+        termEnd: '2027-03-01',
+        decideBy: '2027-03-01',
+        price: null,
+        monthlyCost: null,
+      },
+      expect.objectContaining({
+        subscriptionId: SUB_VISIO,
+        isTrial: true,
+        renewsOrEndsAt: null,
+        termEnd: null,
+        decideBy: null,
+      }),
+    ]);
+  });
+
+  it('completes the sync without subscriptions when Organization.Read.All isn’t granted', async () => {
+    const setup = await connected();
+    microsoft.consent(setup.tenantId, [
+      'LicenseAssignment.Read.All',
+      'User.Read.All',
+      'Reports.Read.All',
+    ]);
+    await syncedSubscriptions(setup);
+    expect(await connectionRow(setup.connectionId)).toMatchObject({
+      status: 'ACTIVE',
+      last_sync_error: null,
+    });
+    const response = await subscriptionsOf(setup).expect(200);
+    expect(response.body).toMatchObject({
+      subscriptions: { status: 'PERMISSION_MISSING', count: null },
+      data: [],
+    });
+    // The rest of the inventory is complete, and Connections can say what to fix.
+    expect((await licenses(setup)).body.data).toHaveLength(2);
+    expect((await connectionsOf(setup)).body.data[0].subscriptionsStatus).toBe(
+      'PERMISSION_MISSING',
+    );
+  });
+
+  it('stays within the organization, and is readable by roles with contract.read', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    const other = await connected();
+    await api()
+      .get(`/v1/connections/${setup.connectionId}/subscriptions`)
+      .set(headers(other))
+      .expect(404);
+    const auditor = await memberAs(setup, 'business_auditor');
+    await api().get(`/v1/connections/${setup.connectionId}/subscriptions`).set(auditor).expect(200);
+  });
+});
+
+describe('contract terms (ADR-015)', () => {
+  it('records terms once, then only from the version last read, and audits each change', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    const terms = {
+      commitment: 'ANNUAL',
+      billingFrequency: 'MONTHLY',
+      termEnd: null,
+      noticeDays: 30,
+    };
+
+    const first = await putTerms(setup, SUB_E3, { ...terms, version: null }).expect(200);
+    expect(first.body).toMatchObject({ ...terms, version: 1 });
+    // Microsoft's date stands, with the notice period before it.
+    expect((await subscriptionsOf(setup)).body.data[0]).toMatchObject({
+      terms: { version: 1, noticeDays: 30 },
+      termEnd: '2027-03-01',
+      decideBy: '2027-01-30',
+    });
+
+    // Two people editing at once: the second save is refused.
+    await putTerms(setup, SUB_E3, { ...terms, version: null }).expect(409);
+    const second = await putTerms(setup, SUB_E3, {
+      ...terms,
+      termEnd: '2027-04-15',
+      noticeDays: 0,
+      version: 1,
+    }).expect(200);
+    expect(second.body.version).toBe(2);
+    await putTerms(setup, SUB_E3, { ...terms, version: 1 }).expect(409);
+    // The entered date overrides Microsoft's.
+    expect((await subscriptionsOf(setup)).body.data[0]).toMatchObject({
+      termEnd: '2027-04-15',
+      decideBy: '2027-04-15',
+    });
+
+    const events = (await fixtures.auditEvents(setup.organizationId)).filter(
+      (event) => event.action === 'subscription.terms_updated',
+    );
+    expect(events.map((event) => event.metadata)).toEqual([
+      expect.objectContaining({ version: 1, noticeDays: 30, previousCommitment: null }),
+      expect.objectContaining({
+        version: 2,
+        termEnd: '2027-04-15',
+        previousTermEnd: null,
+        previousNoticeDays: 30,
+      }),
+    ]);
+  });
+
+  it('keeps terms across syncs, because they follow Microsoft’s subscription ID', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    await putTerms(setup, SUB_E3, {
+      commitment: 'TRIENNIAL',
+      billingFrequency: 'ANNUAL',
+      termEnd: null,
+      noticeDays: 7,
+      version: null,
+    }).expect(200);
+    await api()
+      .post(`/v1/connections/${setup.connectionId}/sync-runs`)
+      .set(headers(setup))
+      .expect(200);
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    expect((await subscriptionsOf(setup)).body.data[0].terms).toMatchObject({
+      commitment: 'TRIENNIAL',
+      version: 1,
+    });
+  });
+
+  it('needs renewal.manage, a subscription in the last sync, and valid terms', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    const valid = {
+      commitment: 'ANNUAL',
+      billingFrequency: 'ANNUAL',
+      termEnd: null,
+      noticeDays: 0,
+      version: null,
+    };
+    const auditor = await memberAs(setup, 'business_auditor');
+    await api()
+      .put(`/v1/connections/${setup.connectionId}/subscriptions/${SUB_E3}/terms`)
+      .set(auditor)
+      .send(valid)
+      .expect(403);
+    await putTerms(setup, oid(77), valid).expect(404);
+    await putTerms(setup, SUB_E3, { ...valid, commitment: 'WEEKLY' }).expect(400);
+    await putTerms(setup, SUB_E3, { ...valid, noticeDays: 400 }).expect(400);
+    const other = await connected();
+    await api()
+      .put(`/v1/connections/${setup.connectionId}/subscriptions/${SUB_E3}/terms`)
+      .set(headers(other))
+      .send(valid)
+      .expect(404);
+  });
+});
+
+describe('the price book (ADR-015)', () => {
+  it('prices subscriptions in exact decimals, from the price in force today', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    const added = await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '1234.5',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    expect(added.body).toMatchObject({
+      skuId: E3,
+      skuPartNumber: 'SPE_E3',
+      unitPriceMonthly: '1234.5000',
+      currency: 'INR',
+      effectiveFrom: '2026-01-01',
+    });
+    // A future price doesn't apply yet.
+    await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '1500',
+      effectiveFrom: '2099-01-01',
+    }).expect(201);
+    // Visio: 0.1 × 3 is exactly 0.3, which floating point gets wrong.
+    await addPrice(setup, {
+      skuId: VISIO,
+      unitPriceMonthly: '0.1',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+
+    const data = (await subscriptionsOf(setup)).body.data;
+    expect(data[0]).toMatchObject({
+      price: { unitPriceMonthly: '1234.5000', currency: 'INR', effectiveFrom: '2026-01-01' },
+      monthlyCost: '12345.0000',
+    });
+    expect(data[1]).toMatchObject({ monthlyCost: '0.3000' });
+
+    const book = await api().get('/v1/price-book').set(headers(setup)).expect(200);
+    expect(book.body.currency).toBe('INR');
+    expect(
+      book.body.data.map((e: { skuPartNumber: string; effectiveFrom: string }) => [
+        e.skuPartNumber,
+        e.effectiveFrom,
+      ]),
+    ).toEqual([
+      ['SPE_E3', '2099-01-01'],
+      ['SPE_E3', '2026-01-01'],
+      ['VISIOCLIENT', '2026-01-01'],
+    ]);
+  });
+
+  it('keeps large amounts exact', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '9999999999.9999',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    expect((await subscriptionsOf(setup)).body.data[0].monthlyCost).toBe('99999999999.9990');
+  });
+
+  it('refuses a second price for the same day, and anything that isn’t an exact amount', async () => {
+    const setup = await connected();
+    const price = { skuId: E3, unitPriceMonthly: '10', effectiveFrom: '2026-01-01' };
+    await addPrice(setup, price).expect(201);
+    const duplicate = await addPrice(setup, { ...price, unitPriceMonthly: '11' }).expect(409);
+    expect(duplicate.body.error.code).toBe('PRICE_EXISTS');
+    for (const unitPriceMonthly of ['12.34567', '1e3', '-5', '10,5', '', '12345678901']) {
+      await addPrice(setup, { ...price, effectiveFrom: '2026-02-01', unitPriceMonthly }).expect(
+        400,
+      );
+    }
+    // A number, not a string, is refused too: amounts never travel as floating point.
+    await addPrice(setup, { ...price, effectiveFrom: '2026-02-01', unitPriceMonthly: 12.5 }).expect(
+      400,
+    );
+  });
+
+  it('removes a price, audits both changes, and needs renewal.manage to change it', async () => {
+    const setup = await connected();
+    await syncedSubscriptions(setup);
+    const added = await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '50',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+
+    const auditor = await memberAs(setup, 'business_auditor');
+    await api().get('/v1/price-book').set(auditor).expect(200);
+    await api()
+      .post('/v1/price-book')
+      .set(auditor)
+      .send({ skuId: E3, unitPriceMonthly: '1', effectiveFrom: '2026-02-01' })
+      .expect(403);
+    await api().delete(`/v1/price-book/${added.body.id}`).set(auditor).expect(403);
+    const other = await connected();
+    await api().delete(`/v1/price-book/${added.body.id}`).set(headers(other)).expect(404);
+
+    await api().delete(`/v1/price-book/${added.body.id}`).set(headers(setup)).expect(204);
+    expect((await subscriptionsOf(setup)).body.data[0].monthlyCost).toBeNull();
+    const actions = (await fixtures.auditEvents(setup.organizationId))
+      .filter((event) => event.action.startsWith('price_book.'))
+      .map((event) => [event.action, event.metadata.unitPriceMonthly]);
+    expect(actions).toEqual([
+      ['price_book.entry_added', '50.0000'],
+      ['price_book.entry_removed', '50.0000'],
+    ]);
+  });
+});
+
+describe('commercial data protection', () => {
+  it('keeps subscriptions, terms and prices away from the worker role and requests with no tenant', async () => {
+    for (const table of ['commercial_subscriptions', 'subscription_terms', 'price_book_entries']) {
+      const { rows } = await fixtures.admin.query<{ allowed: boolean }>(
+        `SELECT has_table_privilege('unyzo_worker', $1, 'SELECT') AS allowed`,
+        [table],
+      );
+      expect(rows[0]?.allowed).toBe(false);
+      expect((await app_pool.query(`SELECT 1 FROM ${table}`)).rows).toEqual([]);
+    }
   });
 });

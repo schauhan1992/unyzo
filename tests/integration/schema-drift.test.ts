@@ -15,6 +15,8 @@ const POSTGRES_TYPE: Record<string, string> = {
   'timestamp with time zone': 'timestamp with time zone',
   'text[]': 'ARRAY',
   'uuid[]': 'ARRAY',
+  'char(3)': 'character',
+  'numeric(14, 4)': 'numeric',
 };
 
 describe('Drizzle definitions match the migrated database', () => {

@@ -2,7 +2,11 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { recordAllowed, recordDenied } from '@unyzo/auditing';
 import { queueSync } from '@unyzo/inventory';
-import { providerConnections, type ActivityStatus } from '@unyzo/database';
+import {
+  providerConnections,
+  type ActivityStatus,
+  type SubscriptionsStatus,
+} from '@unyzo/database';
 import {
   buildAdminConsentUrl,
   GraphClient,
@@ -48,6 +52,10 @@ export class ConnectionsService {
           // Whether the current snapshot has activity, so the screen can say what to fix (ADR-014).
           activityStatus: sql<ActivityStatus | null>`(
             SELECT r.activity_status FROM sync_runs r
+            WHERE r.id = ${providerConnections.currentSyncRunId})`,
+          // Likewise for subscriptions (ADR-015).
+          subscriptionsStatus: sql<SubscriptionsStatus | null>`(
+            SELECT r.subscriptions_status FROM sync_runs r
             WHERE r.id = ${providerConnections.currentSyncRunId})`,
         })
         .from(providerConnections)

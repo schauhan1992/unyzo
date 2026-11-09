@@ -1,5 +1,16 @@
 import { sql } from 'drizzle-orm';
-import { boolean, date, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  boolean,
+  char,
+  date,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+} from 'drizzle-orm/pg-core';
 
 /**
  * Typed query layer only. database/migrations/*.sql is the source of truth for the schema
@@ -230,12 +241,58 @@ export const syncRuns = pgTable('sync_runs', {
   activityRows: integer('activity_rows'),
   activityMatched: integer('activity_matched'),
   activityConcealed: integer('activity_concealed'),
+  subscriptionsStatus: text('subscriptions_status').$type<SubscriptionsStatus>(),
+  subscriptionCount: integer('subscription_count'),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
   startedAt: timestamptz('started_at'),
   finishedAt: timestamptz('finished_at'),
 });
 
-export type SyncStage = 'LICENSES' | 'USERS' | 'ACTIVITY' | 'FINALIZING';
+export type SyncStage = 'LICENSES' | 'SUBSCRIPTIONS' | 'USERS' | 'ACTIVITY' | 'FINALIZING';
+export type SubscriptionsStatus = 'AVAILABLE' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
+export type Commitment = 'MONTHLY' | 'ANNUAL' | 'TRIENNIAL';
+
+export const commercialSubscriptions = pgTable('commercial_subscriptions', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  syncRunId: uuid('sync_run_id').notNull(),
+  subscriptionId: uuid('subscription_id').notNull(),
+  commerceSubscriptionId: text('commerce_subscription_id'),
+  skuId: uuid('sku_id').notNull(),
+  skuPartNumber: text('sku_part_number').notNull(),
+  status: text('status').notNull(),
+  isTrial: boolean('is_trial').notNull(),
+  totalLicenses: integer('total_licenses').notNull(),
+  createdAtMicrosoft: timestamptz('created_at_microsoft'),
+  nextLifecycleAt: timestamptz('next_lifecycle_at'),
+});
+
+export const subscriptionTerms = pgTable('subscription_terms', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  subscriptionId: uuid('subscription_id').notNull(),
+  commitment: text('commitment').notNull().$type<Commitment>(),
+  billingFrequency: text('billing_frequency').notNull().$type<Commitment>(),
+  termEnd: date('term_end', { mode: 'string' }),
+  noticeDays: integer('notice_days').notNull().default(0),
+  version: integer('version').notNull().default(1),
+  updatedByUserId: uuid('updated_by_user_id'),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+/** Money is `numeric`, read and written as strings: never a JavaScript number (DON'T 16). */
+export const priceBookEntries = pgTable('price_book_entries', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  skuId: uuid('sku_id').notNull(),
+  currency: char('currency', { length: 3 }).notNull(),
+  unitPriceMonthly: numeric('unit_price_monthly', { precision: 14, scale: 4 }).notNull(),
+  effectiveFrom: date('effective_from', { mode: 'string' }).notNull(),
+  createdByUserId: uuid('created_by_user_id'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+});
 export type ActivityStatus = 'AVAILABLE' | 'CONCEALED' | 'PERMISSION_MISSING' | 'UNAVAILABLE';
 
 export const userActivitySnapshots = pgTable('user_activity_snapshots', {
