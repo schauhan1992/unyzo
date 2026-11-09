@@ -17,6 +17,7 @@ import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { ApiError } from '../http/errors.js';
 import { PG_POOL } from '../tokens.js';
+import { connectionColumns, toConnectionView } from './connection-view.js';
 
 /**
  * The users-list cursor is the last user's object ID only. Names stay out of URLs, browser history
@@ -41,17 +42,6 @@ const runColumns = {
   createdAt: syncRuns.createdAt,
   startedAt: syncRuns.startedAt,
   finishedAt: syncRuns.finishedAt,
-};
-
-const connectionColumns = {
-  id: providerConnections.id,
-  provider: providerConnections.provider,
-  tenantId: providerConnections.externalTenantId,
-  status: providerConnections.status,
-  connectedAt: providerConnections.connectedAt,
-  lastVerifiedAt: providerConnections.lastVerifiedAt,
-  lastSyncedAt: providerConnections.lastSyncedAt,
-  lastSyncError: providerConnections.lastSyncError,
 };
 
 /** Syncs and license inventory for one organization's connections (ADR-010). */
@@ -126,7 +116,8 @@ export class InventoryService {
       return {
         connectionId,
         connectionStatus: connection.status,
-        syncedAt: connection.lastSyncedAt,
+        // Null once an inactive connection's data has been deleted (plan D7).
+        syncedAt: pointer?.runId ? connection.lastSyncedAt : null,
         lastSyncError: connection.lastSyncError,
         data: rows.map((sku) => ({
           skuId: sku.skuId,
@@ -151,10 +142,20 @@ export class InventoryService {
   users(
     tenant: TrustedTenantContext,
     connectionId: string,
-    query: { limit: number; cursor?: string | undefined; skuId?: string | undefined },
+    query: {
+      limit: number;
+      cursor?: string | undefined;
+      skuId?: string | undefined;
+      q?: string | undefined;
+      account?: 'enabled' | 'disabled' | undefined;
+      licensed?: 'yes' | 'no' | undefined;
+      source?: 'DIRECT' | 'GROUP' | undefined;
+    },
   ) {
     const cursor = query.cursor ? decodeUserCursor(query.cursor) : undefined;
     const skuId = query.skuId?.toLowerCase();
+    // Matched as plain text: the user's %, _ and \ are not patterns.
+    const search = query.q ? `%${query.q.toLowerCase().replace(/[\\%_]/g, '\\$&')}%` : undefined;
     return withTenantTransaction(this.pool, tenant, async (db) => {
       const connection = await this.connection(db, tenant, connectionId);
       const [pointer] = await db
@@ -165,7 +166,7 @@ export class InventoryService {
       const envelope = {
         connectionId,
         connectionStatus: connection.status,
-        syncedAt: connection.lastSyncedAt,
+        syncedAt: runId ? connection.lastSyncedAt : null,
         lastSyncError: connection.lastSyncError,
       };
       if (!runId) return { ...envelope, data: [], nextCursor: null };
@@ -204,10 +205,29 @@ export class InventoryService {
             after
               ? sql`(${providerUsers.sortName}, ${providerUsers.objectId}) > (${after.sortName}, ${after.objectId}::uuid)`
               : undefined,
-            skuId
+            skuId || query.source
               ? sql`EXISTS (SELECT 1 FROM ${licenseAssignments} a
                     WHERE a.sync_run_id = ${runId} AND a.user_object_id = ${providerUsers.objectId}
-                      AND a.sku_id = ${skuId}::uuid)`
+                      ${skuId ? sql`AND a.sku_id = ${skuId}::uuid` : sql``}
+                      ${
+                        query.source === 'GROUP'
+                          ? sql`AND a.assigned_by_group IS NOT NULL`
+                          : query.source === 'DIRECT'
+                            ? sql`AND a.assigned_by_group IS NULL`
+                            : sql``
+                      })`
+              : undefined,
+            query.licensed
+              ? sql`${query.licensed === 'no' ? sql`NOT ` : sql``}EXISTS (
+                    SELECT 1 FROM ${licenseAssignments} a
+                    WHERE a.sync_run_id = ${runId} AND a.user_object_id = ${providerUsers.objectId})`
+              : undefined,
+            query.account
+              ? eq(providerUsers.accountEnabled, query.account === 'enabled')
+              : undefined,
+            search
+              ? sql`(${providerUsers.sortName} LIKE ${search}
+                    OR lower(${providerUsers.userPrincipalName}) LIKE ${search})`
               : undefined,
           ),
         )
@@ -279,6 +299,91 @@ export class InventoryService {
     });
   }
 
+  /** Totals for the dashboard (UNY-019), from the last complete snapshot only. */
+  summary(tenant: TrustedTenantContext, connectionId: string) {
+    return withTenantTransaction(this.pool, tenant, async (db, client) => {
+      const connection = await this.connection(db, tenant, connectionId);
+      const [pointer] = await db
+        .select({ runId: providerConnections.currentSyncRunId })
+        .from(providerConnections)
+        .where(eq(providerConnections.id, connectionId));
+      const runId = pointer?.runId ?? null;
+      const envelope = {
+        connectionId,
+        connectionStatus: connection.status,
+        syncedAt: runId ? connection.lastSyncedAt : null,
+        lastSyncError: connection.lastSyncError,
+      };
+      if (!runId) return { ...envelope, licenses: null, users: null };
+
+      const { rows: licenseRows } = await client.query<{
+        products: number;
+        purchased: number;
+        assigned: number;
+        available: number;
+        over_assigned: number;
+      }>(
+        `SELECT count(*)::int AS products,
+                COALESCE(sum(enabled_units), 0)::int AS purchased,
+                COALESCE(sum(consumed_units), 0)::int AS assigned,
+                COALESCE(sum(GREATEST(enabled_units - consumed_units, 0)), 0)::int AS available,
+                count(*) FILTER (WHERE consumed_units > enabled_units)::int AS over_assigned
+         FROM tenant_skus WHERE sync_run_id = $1`,
+        [runId],
+      );
+      const { rows: userRows } = await client.query<{
+        total: number;
+        disabled: number;
+        licensed: number;
+        disabled_licensed: number;
+        inherited: number;
+        errors: number;
+      }>(
+        `WITH per_user AS (
+           SELECT user_object_id,
+                  bool_or(assigned_by_group IS NOT NULL) AS inherited,
+                  bool_or(error_code IS NOT NULL) AS errors
+           FROM license_assignments WHERE sync_run_id = $1
+           GROUP BY user_object_id
+         )
+         SELECT count(*)::int AS total,
+                count(*) FILTER (WHERE u.account_enabled IS FALSE)::int AS disabled,
+                count(p.user_object_id)::int AS licensed,
+                count(*) FILTER (WHERE u.account_enabled IS FALSE AND p.user_object_id IS NOT NULL)::int
+                  AS disabled_licensed,
+                count(*) FILTER (WHERE p.inherited)::int AS inherited,
+                count(*) FILTER (WHERE p.errors)::int AS errors
+         FROM provider_users u LEFT JOIN per_user p ON p.user_object_id = u.object_id
+         WHERE u.sync_run_id = $1`,
+        [runId],
+      );
+      const l = licenseRows[0];
+      const u = userRows[0];
+      return {
+        ...envelope,
+        licenses: l
+          ? {
+              products: l.products,
+              purchased: l.purchased,
+              assigned: l.assigned,
+              available: l.available,
+              overAssignedProducts: l.over_assigned,
+            }
+          : null,
+        users: u
+          ? {
+              total: u.total,
+              disabled: u.disabled,
+              licensed: u.licensed,
+              disabledWithLicenses: u.disabled_licensed,
+              withInheritedLicenses: u.inherited,
+              withLicenseErrors: u.errors,
+            }
+          : null,
+      };
+    });
+  }
+
   private async connection(db: ContextDb, tenant: TrustedTenantContext, connectionId: string) {
     const [connection] = await db
       .select(connectionColumns)
@@ -290,6 +395,6 @@ export class InventoryService {
         ),
       );
     if (!connection) throw new ApiError(404, 'NOT_FOUND', 'Connection not found');
-    return connection;
+    return toConnectionView(connection);
   }
 }

@@ -11,6 +11,30 @@ import { z } from 'zod';
  */
 
 export type SyncTrigger = 'CONNECTED' | 'MANUAL' | 'SCHEDULED';
+
+/** How long a disconnected or revoked connection's inventory is kept (plan D7, ADR-012). */
+export const INACTIVE_DATA_RETENTION_MS = 30 * 24 * 60 * 60_000;
+
+/**
+ * Deletes every sync run, and so every license, user and assignment row, of connections that have
+ * been disconnected or revoked for longer than the retention period (plan D7, ADR-012). The
+ * connection row stays, for its history and audit trail. Runs as the worker role, and doesn't need
+ * Microsoft, so it runs even where the inventory app isn't configured.
+ */
+export async function purgeInactiveInventory(
+  workerPool: pg.Pool,
+  retentionMs = INACTIVE_DATA_RETENTION_MS,
+): Promise<number> {
+  const { rowCount } = await workerPool.query(
+    `DELETE FROM sync_runs r
+     USING provider_connections c
+     WHERE r.connection_id = c.id
+       AND c.status IN ('DISCONNECTED', 'REVOKED')
+       AND c.inactive_since < now() - ($1 * interval '1 millisecond')`,
+    [retentionMs],
+  );
+  return rowCount ?? 0;
+}
 const ACTIVE_RUN = `status IN ('QUEUED', 'RUNNING')`;
 
 /**

@@ -105,6 +105,40 @@ export interface Connection {
   lastVerifiedAt: string;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  /** When it was disconnected or its Microsoft access removed. */
+  inactiveSince: string | null;
+  /** When its inventory is deleted, 30 days after it became inactive. */
+  dataDeletedAfter: string | null;
+}
+
+export interface InventorySummary {
+  connectionId: string;
+  connectionStatus: Connection['status'];
+  syncedAt: string | null;
+  lastSyncError: string | null;
+  licenses: {
+    products: number;
+    purchased: number;
+    assigned: number;
+    available: number;
+    overAssignedProducts: number;
+  } | null;
+  users: {
+    total: number;
+    disabled: number;
+    licensed: number;
+    disabledWithLicenses: number;
+    withInheritedLicenses: number;
+    withLicenseErrors: number;
+  } | null;
+}
+
+/** The live connection if there is one, otherwise the most recently connected. */
+export function primaryConnection(connections: Connection[]): Connection | undefined {
+  return (
+    connections.find((c) => c.status === 'ACTIVE' || c.status === 'DEGRADED') ??
+    connections.toSorted((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0]
+  );
 }
 
 export interface Me {

@@ -16,22 +16,12 @@ import type { ApiConfig } from '../config.js';
 import { ApiError } from '../http/errors.js';
 import { actorMicrosoftTenant, type Actor } from '../http/request.js';
 import { API_CONFIG, MICROSOFT_GRAPH, PG_POOL } from '../tokens.js';
+import { connectionColumns, toConnectionView } from './connection-view.js';
 import { FeatureFlagsService } from './feature-flags.service.js';
 
 export const MICROSOFT_CONSENT_CALLBACK_PATH = '/connections/microsoft/callback';
 const FLOW_SECRET = /^[A-Za-z0-9_-]{43}$/;
 const ONE_LIVE_PER_TENANT = 'provider_connections_one_live_per_tenant';
-
-const connectionColumns = {
-  id: providerConnections.id,
-  provider: providerConnections.provider,
-  tenantId: providerConnections.externalTenantId,
-  status: providerConnections.status,
-  connectedAt: providerConnections.connectedAt,
-  lastVerifiedAt: providerConnections.lastVerifiedAt,
-  lastSyncedAt: providerConnections.lastSyncedAt,
-  lastSyncError: providerConnections.lastSyncError,
-};
 
 function isOneLivePerTenantViolation(error: unknown): boolean {
   const cause = (error as { cause?: { code?: string; constraint?: string } } | null)?.cause;
@@ -50,14 +40,64 @@ export class ConnectionsService {
     @Inject(FeatureFlagsService) private readonly flags: FeatureFlagsService,
   ) {}
 
-  list(tenant: TrustedTenantContext) {
-    return withTenantTransaction(this.pool, tenant, (db) =>
+  async list(tenant: TrustedTenantContext) {
+    const rows = await withTenantTransaction(this.pool, tenant, (db) =>
       db
         .select(connectionColumns)
         .from(providerConnections)
         .where(eq(providerConnections.organizationId, tenant.organizationId))
         .orderBy(asc(providerConnections.connectedAt)),
     );
+    return rows.map(toConnectionView);
+  }
+
+  /**
+   * Stops Unyzo using a connection (UNY-020). Queued syncs are cancelled, and a running one stops at
+   * its next page (ADR-011). The inventory stays visible, marked as disconnected, and is deleted 30
+   * days later (plan D7). Microsoft's consent is untouched: only the customer can remove that, in
+   * their own tenant. Disconnecting again changes nothing and records nothing.
+   */
+  disconnect(tenant: TrustedTenantContext, connectionId: string, correlationId: string) {
+    return withTenantTransaction(this.pool, tenant, async (db, client) => {
+      const { rows } = await client.query<{ status: string; external_tenant_id: string }>(
+        `SELECT status, external_tenant_id FROM provider_connections
+         WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+        [connectionId, tenant.organizationId],
+      );
+      const current = rows[0];
+      if (!current) throw new ApiError(404, 'NOT_FOUND', 'Connection not found');
+
+      if (current.status !== 'DISCONNECTED') {
+        await db
+          .update(providerConnections)
+          .set({ status: 'DISCONNECTED', updatedAt: new Date() })
+          .where(eq(providerConnections.id, connectionId));
+        const cancelled = await client.query(
+          `UPDATE sync_runs SET status = 'CANCELLED', error_code = 'CONNECTION_INACTIVE',
+             finished_at = now()
+           WHERE connection_id = $1 AND status = 'QUEUED'`,
+          [connectionId],
+        );
+        await recordAllowed(db, tenant, {
+          action: 'connection.disconnected',
+          correlationId,
+          targetType: 'connection',
+          targetId: connectionId,
+          metadata: {
+            provider: 'MICROSOFT_365',
+            tenantId: current.external_tenant_id,
+            previousStatus: current.status,
+            cancelledSyncs: cancelled.rowCount ?? 0,
+          },
+        });
+      }
+      const [saved] = await db
+        .select(connectionColumns)
+        .from(providerConnections)
+        .where(eq(providerConnections.id, connectionId));
+      if (!saved) throw new Error('Disconnected connection was not found');
+      return toConnectionView(saved);
+    });
   }
 
   async start(tenant: TrustedTenantContext, actor: Actor) {
@@ -205,7 +245,7 @@ export class ConnectionsService {
   private save(tenant: TrustedTenantContext, tenantId: string, correlationId: string) {
     return withTenantTransaction(this.pool, tenant, async (db, client) => {
       const [existing] = await db
-        .select({ id: providerConnections.id })
+        .select({ id: providerConnections.id, status: providerConnections.status })
         .from(providerConnections)
         .where(
           and(
@@ -248,14 +288,17 @@ export class ConnectionsService {
         trigger: 'CONNECTED',
         userId: tenant.userId,
       });
+      // PRD 6.3: reconnection is its own audited event, with the status it recovered from.
       await recordAllowed(db, tenant, {
-        action: 'connection.connected',
+        action: existing ? 'connection.reconnected' : 'connection.connected',
         correlationId,
         targetType: 'connection',
         targetId: saved.id,
-        metadata: { provider: 'MICROSOFT_365', tenantId, reactivated: existing !== undefined },
+        metadata: existing
+          ? { provider: 'MICROSOFT_365', tenantId, previousStatus: existing.status }
+          : { provider: 'MICROSOFT_365', tenantId },
       });
-      return saved;
+      return toConnectionView(saved);
     });
   }
 
