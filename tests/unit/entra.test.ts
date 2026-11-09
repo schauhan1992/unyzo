@@ -132,11 +132,21 @@ describe('ID token validation', () => {
   ])('reports MFA as not completed with %s', async (_name, amr) => {
     const identity = await validate(await entra.signIdToken(tokenOptions({ amr })));
     expect(identity.mfaCompleted).toBe(false);
+    // Logged on refusal, to tell a missing optional claim from a password-only sign-in.
+    expect(identity.authMethods).toEqual(amr);
   });
 
   it('ignores a non-array amr value', async () => {
     const token = await entra.signIdToken(tokenOptions({ overrides: { amr: 'mfa' } }));
-    expect((await validate(token)).mfaCompleted).toBe(false);
+    const identity = await validate(token);
+    expect(identity.mfaCompleted).toBe(false);
+    expect(identity.authMethods).toBeNull();
+  });
+
+  it('drops amr values that are not short method names, so they are safe to log', async () => {
+    const amr = ['pwd', 'x\nforged=1', 42, 'mfa'];
+    const token = await entra.signIdToken(tokenOptions({ overrides: { amr } }));
+    expect((await validate(token)).authMethods).toEqual(['pwd', 'mfa']);
   });
 
   it.each([

@@ -17,8 +17,22 @@ choose **New registration**:
 
 Then:
 
-1. **Optional claim (required by Unyzo):** under **Token configuration**, add an optional claim of
-   type **ID** named `amr`. Without this, every sign-in fails with the MFA message.
+1. **Optional claim (required by Unyzo):** the ID token must carry `amr`. Without it, every sign-in
+   fails with the MFA message, and the API logs `Sign-in without MFA amr=missing`. The **Token
+   configuration** picker doesn't list `amr`, so add it in **Manifest** (Microsoft Graph App
+   Manifest) by setting `optionalClaims` to:
+
+   ```json
+   {
+     "accessToken": [],
+     "idToken": [{ "name": "amr", "source": null, "essential": false, "additionalProperties": [] }],
+     "saml2Token": []
+   }
+   ```
+
+   After saving, **Token configuration** lists `amr` with a warning icon. That is expected, and the
+   claim is still issued.
+
 2. **Front-channel logout and post-logout:** under **Authentication**, add
    `http://localhost:3100/sign-in` if the portal asks for logout addresses.
 3. **Implicit grant:** leave ID token and access token unticked. Unyzo doesn't use them.
@@ -66,6 +80,21 @@ Record the date, tenant and result of each check.
 | 8   | Cancel at the Microsoft prompt                                                 | "Sign-in was not completed"                              |
 | 9   | Leave the Microsoft prompt open for over 10 minutes, then finish               | "That sign-in expired"                                   |
 | 10  | Tenant using a third-party identity provider, if available                     | Record whether `amr` contains `mfa` (see ADR-004)        |
+
+### Results
+
+2026-11-09, local registration, a test tenant (`*.onmicrosoft.com`, multitenant app):
+
+| #    | Result                                                                                  |
+| ---- | --------------------------------------------------------------------------------------- |
+| 1    | Pass: overview page for the provisioned organization                                    |
+| 2    | Pass, indirectly: refused with `amr=missing` before the claim was added, accepted after |
+| 3    | Not run                                                                                 |
+| 4    | Pass: "Doesn't have access yet", with tenant ID and object ID                           |
+| 5    | Pass: Microsoft refused the personal account before Unyzo saw a token                   |
+| 6    | Not run                                                                                 |
+| 7    | Pass: returned to `/sign-in`, and going back stayed on `/sign-in`                       |
+| 8–10 | Not run                                                                                 |
 
 ## 5. Before production
 
