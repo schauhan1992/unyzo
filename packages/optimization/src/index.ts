@@ -333,5 +333,98 @@ export async function runAssessment(
       ],
     );
   }
+  await estimateSavings(client, input, runId);
   return { runId, count: rows.length };
+}
+
+/**
+ * Savings for the run's recommendations (ADR-020), from the prices and terms in force on the run's
+ * date, in Postgres numeric: no amount ever passes through a JavaScript number (DON'T 16).
+ *
+ * - Licenses concerned: an OPT-001 product's spare seats, or each product an OPT-002 or OPT-003 user
+ *   holds (once per product). OPT-004 frees no seat, so it saves nothing. OPT-008 has no estimate.
+ * - Potential: licenses × today's price. Products without a price are counted, not guessed.
+ * - Realizable, per product's subscriptions in the snapshot: all monthly terms give NOW. Any annual
+ *   or three-year term gives AT_RENEWAL, from the earliest term end: a commitment can't be reduced
+ *   sooner (DON'T 07, AT-012). Missing terms, a missing end date or no subscription data give
+ *   UNKNOWN, with no realizable amount. Nothing is ever verified here: that needs real bills.
+ */
+async function estimateSavings(client: pg.PoolClient, input: AssessmentInput, runId: string) {
+  await client.query(
+    `WITH org AS (SELECT currency FROM organizations WHERE id = $3),
+     recs AS (
+       SELECT id, rule_code, sku_id, seats, provider_user_object_id
+       FROM recommendations WHERE optimization_run_id = $1
+     ),
+     lines AS (
+       SELECT r.id AS rec_id, r.sku_id, r.seats AS quantity
+       FROM recs r WHERE r.rule_code = 'OPT-001'
+       UNION ALL
+       SELECT r.id, a.sku_id, 1
+       FROM recs r
+       JOIN (SELECT DISTINCT user_object_id, sku_id FROM license_assignments
+             WHERE sync_run_id = $2) a ON a.user_object_id = r.provider_user_object_id
+       WHERE r.rule_code IN ('OPT-002', 'OPT-003')
+     ),
+     priced AS (
+       SELECT l.rec_id, l.sku_id, l.quantity, p.unit_price_monthly AS price, p.effective_from
+       FROM lines l
+       LEFT JOIN LATERAL (
+         SELECT pb.unit_price_monthly, pb.effective_from FROM price_book_entries pb, org
+         WHERE pb.organization_id = $3 AND pb.sku_id = l.sku_id AND pb.currency = org.currency
+           AND pb.effective_from <= $4::date
+         ORDER BY pb.effective_from DESC LIMIT 1
+       ) p ON true
+     ),
+     terms AS (
+       SELECT s.sku_id,
+              bool_or(t.commitment IS NULL) AS missing,
+              bool_and(t.commitment = 'MONTHLY') AS all_monthly,
+              bool_or(t.commitment <> 'MONTHLY'
+                      AND COALESCE(t.term_end, (s.next_lifecycle_at AT TIME ZONE 'UTC')::date)
+                          IS NULL) AS end_unknown,
+              min(COALESCE(t.term_end, (s.next_lifecycle_at AT TIME ZONE 'UTC')::date))
+                FILTER (WHERE t.commitment <> 'MONTHLY') AS renews
+       FROM commercial_subscriptions s
+       LEFT JOIN subscription_terms t
+         ON t.connection_id = s.connection_id AND t.subscription_id = s.subscription_id
+       -- Only what's billed: trials and ended subscriptions cost nothing to keep or reduce.
+       WHERE s.sync_run_id = $2 AND NOT s.is_trial AND s.status IN ('Enabled', 'Warning')
+       GROUP BY s.sku_id
+     ),
+     realized AS (
+       SELECT p.*,
+              CASE WHEN tm.sku_id IS NULL OR tm.missing OR tm.end_unknown THEN 'UNKNOWN'
+                   WHEN tm.all_monthly THEN 'NOW' ELSE 'AT_RENEWAL' END AS realization,
+              CASE WHEN NOT tm.all_monthly THEN tm.renews END AS renews
+       FROM priced p LEFT JOIN terms tm ON tm.sku_id = p.sku_id
+     ),
+     estimates AS (
+       SELECT rec_id,
+              sum(quantity * price) FILTER (WHERE price IS NOT NULL) AS potential,
+              bool_or(realization = 'UNKNOWN') AS unknown,
+              bool_or(realization = 'AT_RENEWAL') AS at_renewal,
+              min(renews) AS renews,
+              COALESCE(sum(quantity) FILTER (WHERE price IS NULL), 0)::int AS unpriced,
+              jsonb_agg(jsonb_build_object(
+                'skuId', sku_id, 'licenses', quantity,
+                'unitPriceMonthly', price::text, 'priceFrom', effective_from::text,
+                'realization', realization, 'termEnds', renews::text)
+                ORDER BY sku_id) AS basis
+       FROM realized GROUP BY rec_id
+     )
+     INSERT INTO savings_estimates (recommendation_id, organization_id, currency,
+       potential_monthly, realizable_monthly, billing_realization, realization_date,
+       unpriced_licenses, basis)
+     SELECT e.rec_id, $3, org.currency, e.potential,
+            CASE WHEN e.unknown THEN NULL ELSE e.potential END,
+            CASE WHEN e.unknown THEN 'UNKNOWN' WHEN e.at_renewal THEN 'AT_RENEWAL' ELSE 'NOW' END,
+            CASE WHEN NOT e.unknown AND e.at_renewal THEN e.renews END,
+            e.unpriced, e.basis
+     FROM estimates e, org
+     UNION ALL
+     SELECT r.id, $3, org.currency, NULL, NULL, 'NONE', NULL, 0, '[]'::jsonb
+     FROM recs r, org WHERE r.rule_code = 'OPT-004'`,
+    [runId, input.syncRunId, input.organizationId, input.today],
+  );
 }

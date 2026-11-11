@@ -1734,7 +1734,10 @@ const addPrice = (setup: Setup, body: Record<string, unknown>) =>
   api().post('/v1/price-book').set(headers(setup)).send(body);
 
 /** A member of the setup's organization with only the given role, and their headers. */
-async function memberAs(setup: Setup, role: 'business_auditor' | 'license_manager') {
+async function memberAs(
+  setup: Setup,
+  role: 'business_auditor' | 'license_manager' | 'business_it_admin',
+) {
   const member = await fixtures.user(`Commercial ${role}`);
   await fixtures.member(setup.organizationId, member.id, role);
   const { token } = await app.get(SessionsService).create(member.id, {
@@ -2227,10 +2230,13 @@ describe('the optimization engine (ADR-016)', () => {
       targetType: 'USER',
       user: { objectId: oid(2), displayName: 'Bob Idle' },
       status: 'NEW',
+      version: 1,
+      // No price and no subscription data: nothing is claimed (ADR-020).
       potentialMonthly: null,
       realizableMonthly: null,
       currency: 'INR',
-      billingRealization: null,
+      billingRealization: 'UNKNOWN',
+      unpricedLicenses: 1,
     });
 
     // A newer sync doesn't change an existing assessment.
@@ -2394,7 +2400,13 @@ describe('the optimization engine (ADR-016)', () => {
   });
 
   it('keeps assessments away from the worker role and requests with no tenant', async () => {
-    for (const table of ['optimization_policies', 'optimization_runs', 'recommendations']) {
+    for (const table of [
+      'optimization_policies',
+      'optimization_runs',
+      'recommendations',
+      'savings_estimates',
+      'recommendation_status_events',
+    ]) {
       const { rows } = await fixtures.admin.query<{ allowed: boolean }>(
         `SELECT has_table_privilege('unyzo_worker', $1, 'SELECT') AS allowed`,
         [table],
@@ -2402,5 +2414,326 @@ describe('the optimization engine (ADR-016)', () => {
       expect(rows[0]?.allowed).toBe(false);
       expect((await app_pool.query(`SELECT 1 FROM ${table}`)).rows).toEqual([]);
     }
+  });
+});
+
+// Phase 2 slice 4 (ADR-020): savings estimates and the review workflow.
+
+const SUB_E3_LATER = '5a5a5a5a-0000-4000-8000-000000000003';
+
+interface Estimate {
+  potentialMonthly: string | null;
+  realizableMonthly: string | null;
+  billingRealization: string | null;
+  realizationDate: string | null;
+  unpricedLicenses: number;
+}
+
+const estimates = async (setup: Setup, runId: string) =>
+  ((await allRecommendations(setup, runId)) as (Recommendation & Estimate)[]).map((r) => ({
+    name: brief(r)[1],
+    potential: r.potentialMonthly,
+    realizable: r.realizableMonthly,
+    realization: r.billingRealization,
+    date: r.realizationDate,
+    unpriced: r.unpricedLicenses,
+  }));
+
+const unknown = (name: string, potential: string) => ({
+  name,
+  potential,
+  realizable: null,
+  realization: 'UNKNOWN',
+  date: null,
+  unpriced: 0,
+});
+
+/** The assessed tenant, with E3 bought in two subscriptions and priced in exact decimals. */
+async function pricedTenant(setup: Setup) {
+  microsoft.setSubscriptions(setup.tenantId, [
+    subscription(SUB_E3, E3, 'SPE_E3', { nextLifecycleDateTime: '2027-03-01T00:00:00Z' }),
+    subscription(SUB_E3_LATER, E3, 'SPE_E3', { nextLifecycleDateTime: '2027-01-15T00:00:00Z' }),
+    // A trial costs nothing, so its missing terms don't make the estimate unknown.
+    subscription(SUB_VISIO, E3, 'SPE_E3', { isTrial: true }),
+  ]);
+  await assessedTenant(setup);
+  await addPrice(setup, {
+    skuId: E3,
+    unitPriceMonthly: '1234.5',
+    effectiveFrom: '2026-01-01',
+  }).expect(201);
+  // Not in force yet, so never used.
+  await addPrice(setup, {
+    skuId: E3,
+    unitPriceMonthly: '9999',
+    effectiveFrom: '2099-01-01',
+  }).expect(201);
+}
+
+const terms = (commitment: string, version: number | null, termEnd: string | null = null) => ({
+  commitment,
+  billingFrequency: 'MONTHLY',
+  termEnd,
+  noticeDays: 0,
+  version,
+});
+
+describe('savings estimates (ADR-020)', () => {
+  it('claims nothing realizable without terms, and keeps each assessment’s figures', async () => {
+    const setup = await connected();
+    await pricedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    // Four spare seats plus four users' licenses, at 1234.5: exact, from the price in force.
+    expect(run.body.savings).toEqual({
+      currency: 'INR',
+      potentialMonthly: '9876.0000',
+      realizableNowMonthly: '0',
+      realizableAtRenewalMonthly: '0',
+      unknownTermsCount: 5,
+      unpricedLicenses: 0,
+    });
+    const found = await estimates(setup, run.body.id);
+    expect(found).toEqual([
+      unknown('SPE_E3', '4938.0000'),
+      unknown('Bob Idle', '1234.5000'),
+      unknown('Cy Group', '1234.5000'),
+      unknown('Dee Disabled', '1234.5000'),
+      unknown('Eve Disabled Active', '1234.5000'),
+      // Held from a group too: removing the direct copy frees nothing.
+      {
+        name: 'Fay Both',
+        potential: null,
+        realizable: null,
+        realization: 'NONE',
+        date: null,
+        unpriced: 0,
+      },
+      // Missing evidence is not a saving.
+      { name: '-', potential: null, realizable: null, realization: null, date: null, unpriced: 0 },
+    ]);
+
+    // Terms entered later change later assessments, never this one.
+    await putTerms(setup, SUB_E3, terms('MONTHLY', null)).expect(200);
+    await putTerms(setup, SUB_E3_LATER, terms('MONTHLY', null)).expect(200);
+    expect(await estimates(setup, run.body.id)).toEqual(found);
+    const monthly = await startRun(setup).expect(201);
+    expect(monthly.body.savings).toMatchObject({
+      potentialMonthly: '9876.0000',
+      realizableNowMonthly: '9876.0000',
+      realizableAtRenewalMonthly: '0',
+      unknownTermsCount: 0,
+    });
+    expect((await estimates(setup, monthly.body.id))[0]).toMatchObject({
+      realizable: '4938.0000',
+      realization: 'NOW',
+      date: null,
+    });
+  });
+
+  it('blocks any immediate saving under an annual term until it ends (AT-012)', async () => {
+    const setup = await connected();
+    await pricedTenant(setup);
+    await putTerms(setup, SUB_E3, terms('MONTHLY', null)).expect(200);
+    await putTerms(setup, SUB_E3_LATER, terms('ANNUAL', null)).expect(200);
+    const run = await startRun(setup).expect(201);
+    expect(run.body.savings).toMatchObject({
+      realizableNowMonthly: '0',
+      realizableAtRenewalMonthly: '9876.0000',
+      unknownTermsCount: 0,
+    });
+    // Microsoft's renewal date for the committed subscription.
+    expect((await estimates(setup, run.body.id))[0]).toEqual({
+      name: 'SPE_E3',
+      potential: '4938.0000',
+      realizable: '4938.0000',
+      realization: 'AT_RENEWAL',
+      date: '2027-01-15',
+      unpriced: 0,
+    });
+
+    // A term end entered in Unyzo overrides Microsoft's date, and the earliest end applies.
+    await putTerms(setup, SUB_E3, terms('TRIENNIAL', 1, '2026-12-31')).expect(200);
+    const both = await startRun(setup).expect(201);
+    expect((await estimates(setup, both.body.id))[0]).toMatchObject({
+      realization: 'AT_RENEWAL',
+      date: '2026-12-31',
+    });
+  });
+
+  it('counts a product once for a user who holds it directly and from a group', async () => {
+    const setup = await connected();
+    await isolateRuns(setup);
+    microsoft.setSkus(setup.tenantId, [sku(E3, 'SPE_E3', { enabled: 2, consumed: 2 })]);
+    microsoft.setSubscriptions(setup.tenantId, [subscription(SUB_E3, E3, 'SPE_E3')]);
+    microsoft.setUsers(setup.tenantId, [
+      user(oid(1), 'Idle Twice', [{ skuId: E3 }, { skuId: E3, group: GROUP }]),
+      user(oid(2), 'Off Twice', [{ skuId: E3 }, { skuId: E3, group: GROUP }], false),
+    ]);
+    microsoft.setActivity(setup.tenantId, [
+      { userPrincipalName: 'idle.twice@contoso.example' },
+      { userPrincipalName: 'off.twice@contoso.example' },
+    ]);
+    expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+    await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '100',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    await putTerms(setup, SUB_E3, terms('MONTHLY', null)).expect(200);
+
+    const run = await startRun(setup).expect(201);
+    // Microsoft bills one license per user per product, however many ways it's assigned.
+    const byRule = Object.fromEntries(
+      ((await allRecommendations(setup, run.body.id)) as (Recommendation & Estimate)[]).map((r) => [
+        r.ruleCode,
+        r.potentialMonthly,
+      ]),
+    );
+    expect(byRule).toMatchObject({ 'OPT-002': '100.0000', 'OPT-003': '100.0000' });
+    expect(run.body.savings).toMatchObject({
+      potentialMonthly: '200.0000',
+      realizableNowMonthly: '200.0000',
+    });
+  });
+
+  it('counts unpriced licenses instead of guessing their price', async () => {
+    const setup = await connected();
+    microsoft.setSubscriptions(setup.tenantId, [subscription(SUB_E3, E3, 'SPE_E3')]);
+    await assessedTenant(setup);
+    await putTerms(setup, SUB_E3, terms('MONTHLY', null)).expect(200);
+    const run = await startRun(setup).expect(201);
+    expect(run.body.savings).toEqual({
+      currency: 'INR',
+      potentialMonthly: '0',
+      realizableNowMonthly: '0',
+      realizableAtRenewalMonthly: '0',
+      unknownTermsCount: 0,
+      unpricedLicenses: 8,
+    });
+    expect((await estimates(setup, run.body.id))[0]).toMatchObject({
+      potential: null,
+      realizable: null,
+      realization: 'NOW',
+      unpriced: 4,
+    });
+  });
+});
+
+const step = (
+  who: Setup | Record<string, string>,
+  id: string,
+  action: string,
+  body: Record<string, unknown>,
+) =>
+  api()
+    .post(`/v1/recommendations/${id}/${action}`)
+    .set('connectionId' in who ? headers(who as Setup) : who)
+    .send(body);
+
+interface Reviewed {
+  id: string;
+  status: string;
+  version: number;
+}
+
+describe('the review workflow (ADR-020)', () => {
+  it('moves through review with the version last read, and records every step', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    const found = (await allRecommendations(setup, run.body.id)) as unknown as Reviewed[];
+    const bob = found[1] as Reviewed;
+    expect(bob).toMatchObject({ status: 'NEW', version: 1 });
+
+    const reviewing = await step(setup, bob.id, 'review', { version: 1 }).expect(200);
+    expect(reviewing.body).toMatchObject({ status: 'REVIEW', version: 2, statusNote: null });
+    // Two reviewers at once: the second is refused, not silently overwritten.
+    const stale = await step(setup, bob.id, 'approve', { version: 1 }).expect(409);
+    expect(stale.body.error.code).toBe('VERSION_CONFLICT');
+    const noReason = await step(setup, bob.id, 'reject', { version: 2, note: '  ' }).expect(400);
+    expect(noReason.body.error.code).toBe('NOTE_REQUIRED');
+
+    const approved = await step(setup, bob.id, 'approve', {
+      version: 2,
+      note: 'Confirmed with HR: left in August',
+    }).expect(200);
+    expect(approved.body).toMatchObject({
+      status: 'APPROVED',
+      version: 3,
+      statusNote: 'Confirmed with HR: left in August',
+    });
+    const backwards = await step(setup, bob.id, 'review', { version: 3 }).expect(409);
+    expect(backwards.body.error.code).toBe('INVALID_TRANSITION');
+    const applied = await step(setup, bob.id, 'mark-applied', { version: 3 }).expect(200);
+    expect(applied.body).toMatchObject({ status: 'APPLIED', version: 4 });
+    // Done is final.
+    await step(setup, bob.id, 'reopen', { version: 4 }).expect(409);
+
+    // Rejected, then reopened for another look.
+    const dee = found[3] as Reviewed;
+    await step(setup, dee.id, 'reject', { version: 1, note: 'Legal hold' }).expect(200);
+    const reopened = await step(setup, dee.id, 'reopen', { version: 2 }).expect(200);
+    expect(reopened.body).toMatchObject({ status: 'REVIEW', version: 3 });
+
+    const { rows: events } = await fixtures.admin.query(
+      `SELECT from_status, to_status, note FROM recommendation_status_events
+       WHERE recommendation_id = $1 ORDER BY changed_at, id`,
+      [bob.id],
+    );
+    expect(events).toEqual([
+      { from_status: 'NEW', to_status: 'REVIEW', note: null },
+      { from_status: 'REVIEW', to_status: 'APPROVED', note: 'Confirmed with HR: left in August' },
+      { from_status: 'APPROVED', to_status: 'APPLIED', note: null },
+    ]);
+    const { rows: audits } = await fixtures.admin.query<{ action: string }>(
+      `SELECT action, metadata FROM audit_events WHERE target_id = $1 ORDER BY occurred_at, id`,
+      [bob.id],
+    );
+    expect(audits.map((a) => a.action)).toEqual([
+      'optimization.recommendation_review',
+      'optimization.recommendation_approved',
+      'optimization.recommendation_applied',
+    ]);
+    // The note is kept with the step, never copied into audit metadata.
+    expect(JSON.stringify(audits)).not.toContain('HR');
+
+    // The list shows the current state.
+    const listed = (await allRecommendations(setup, run.body.id)) as unknown as Reviewed[];
+    expect(listed.map((r) => r.status)).toEqual([
+      'NEW',
+      'APPLIED',
+      'NEW',
+      'REVIEW',
+      'NEW',
+      'NEW',
+      'NEW',
+    ]);
+  });
+
+  it('needs approve permission to decide, and stays within the organization', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    const [first] = (await allRecommendations(setup, run.body.id)) as unknown as Reviewed[];
+    const id = (first as Reviewed).id;
+
+    const auditor = await memberAs(setup, 'business_auditor');
+    await step(auditor, id, 'review', { version: 1 }).expect(403);
+    // A license manager may review and record what was done, but not decide.
+    const manager = await memberAs(setup, 'license_manager');
+    await step(manager, id, 'review', { version: 1 }).expect(200);
+    await step(manager, id, 'approve', { version: 2 }).expect(403);
+    await step(manager, id, 'reject', { version: 2, note: 'No' }).expect(403);
+    const itAdmin = await memberAs(setup, 'business_it_admin');
+    await step(itAdmin, id, 'approve', { version: 2 }).expect(403);
+    await step(setup, id, 'approve', { version: 2 }).expect(200);
+    await step(manager, id, 'mark-applied', { version: 3 }).expect(200);
+
+    const other = await connected();
+    await step(other, id, 'reopen', { version: 4 }).expect(404);
+    await step(setup, oid(77), 'review', { version: 1 }).expect(404);
+    await step(setup, 'not-a-uuid', 'review', { version: 1 }).expect(400);
+    await step(setup, id, 'review', { version: 0 }).expect(400);
+    await step(setup, id, 'review', { version: 4, note: 'x'.repeat(1001) }).expect(400);
   });
 });

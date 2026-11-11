@@ -17,6 +17,7 @@ const POSTGRES_TYPE: Record<string, string> = {
   'uuid[]': 'ARRAY',
   'char(3)': 'character',
   'numeric(14, 4)': 'numeric',
+  'numeric(18, 4)': 'numeric',
 };
 
 describe('Drizzle definitions match the migrated database', () => {

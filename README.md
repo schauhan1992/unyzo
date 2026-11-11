@@ -138,6 +138,6 @@ The following are not built yet:
 - **Product controls:** invitations and registration. Feature flags work, but the platform audit log has no screen yet, and only `public_enrollment` gates anything today.
 - **API contract:** the web app does not yet use generated client types, and the OpenAPI document is not checked by a full validator.
 - **Microsoft 365 (Phase 1, slices 1–4):** connecting, disconnecting and reconnecting, license and user syncing, the dashboard, user search and filters, and CSV export work against a fake Microsoft only. Friendly product names and group names are not built yet.
-- **Optimization (Phase 2):** slices 1 to 3 (user activity, subscriptions, contract terms, the price book, and assessments with rules OPT-001 to 004 and 008) are built against a fake Microsoft. Savings amounts, the review workflow, OPT-005 to 007, renewals and reports are not built yet.
+- **Optimization (Phase 2):** slices 1 to 4 (user activity, subscriptions, contract terms, the price book, assessments with rules OPT-001 to 004 and 008, savings estimates and the review workflow) are built against a fake Microsoft. Verified savings, OPT-005 to 007, renewals and reports are not built yet.
 - **Partner access:** grants exist as data, but they are never evaluated, so partners are always
   denied (UNY-031).

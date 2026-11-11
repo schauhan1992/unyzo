@@ -7,6 +7,34 @@ import { ApiError } from '../http/errors.js';
 import { PG_POOL } from '../tokens.js';
 
 type InactiveDays = 30 | 60 | 90;
+type Status = 'NEW' | 'REVIEW' | 'APPROVED' | 'REJECTED' | 'APPLIED';
+
+/** The review workflow (ADR-020): each action, the statuses it may start from, and where it leads. */
+export const REVIEW_ACTIONS = {
+  review: { from: ['NEW'], to: 'REVIEW' },
+  approve: { from: ['NEW', 'REVIEW'], to: 'APPROVED' },
+  reject: { from: ['NEW', 'REVIEW'], to: 'REJECTED' },
+  reopen: { from: ['APPROVED', 'REJECTED'], to: 'REVIEW' },
+  'mark-applied': { from: ['APPROVED'], to: 'APPLIED' },
+} as const satisfies Record<string, { from: readonly Status[]; to: Status }>;
+export type ReviewAction = keyof typeof REVIEW_ACTIONS;
+
+/** Review state and savings, for every recommendation query. */
+const RECOMMENDATION_COLUMNS = `rec.id, rec.rule_code, rec.rule_version, rec.target_type,
+  rec.provider_user_object_id, rec.sku_id, rec.seats, rec.confidence, rec.risk,
+  rec.status, rec.version, rec.status_note, rec.status_changed_at,
+  rec.evidence, rec.blocking_reasons, rec.created_at, o.currency,
+  se.potential_monthly::text AS potential_monthly, se.realizable_monthly::text AS realizable_monthly,
+  se.billing_realization, se.realization_date::text AS realization_date,
+  COALESCE(se.unpriced_licenses, 0) AS unpriced_licenses,
+  u.display_name, u.user_principal_name, s.sku_part_number`;
+
+/** $2 is the run's snapshot, for names. */
+const RECOMMENDATION_FROM = `FROM recommendations rec
+  JOIN organizations o ON o.id = rec.organization_id
+  LEFT JOIN savings_estimates se ON se.recommendation_id = rec.id
+  LEFT JOIN provider_users u ON u.sync_run_id = $2 AND u.object_id = rec.provider_user_object_id
+  LEFT JOIN tenant_skus s ON s.sync_run_id = $2 AND s.sku_id = rec.sku_id`;
 const DEFAULT_INACTIVE_DAYS: InactiveDays = 90;
 
 interface RunRow {
@@ -124,15 +152,8 @@ export class OptimizationService {
         after = rows[0];
       }
       const { rows } = await client.query<RecommendationRow>(
-        `SELECT rec.id, rec.rule_code, rec.rule_version, rec.target_type,
-                rec.provider_user_object_id, rec.sku_id, rec.seats, rec.confidence, rec.risk,
-                rec.status, rec.evidence, rec.blocking_reasons, rec.created_at,
-                u.display_name, u.user_principal_name, s.sku_part_number, o.currency
-         FROM recommendations rec
-         JOIN organizations o ON o.id = rec.organization_id
-         LEFT JOIN provider_users u
-           ON u.sync_run_id = $2 AND u.object_id = rec.provider_user_object_id
-         LEFT JOIN tenant_skus s ON s.sync_run_id = $2 AND s.sku_id = rec.sku_id
+        `SELECT ${RECOMMENDATION_COLUMNS}
+         ${RECOMMENDATION_FROM}
          WHERE rec.optimization_run_id = $1
            AND ($3::text IS NULL OR rec.rule_code = $3)
            AND ($4::text IS NULL OR (rec.rule_code, rec.sort_key, rec.id) > ($4, $5, $6::uuid))
@@ -153,6 +174,86 @@ export class OptimizationService {
         data: page.map((row) => toRecommendationView(row, run)),
         nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
       };
+    });
+  }
+
+  /**
+   * Moves one recommendation through review, guarded by the version the reviewer read. Records the
+   * step and an audit entry in the same transaction. Nothing changes Microsoft 365.
+   */
+  transition(
+    tenant: TrustedTenantContext,
+    recommendationId: string,
+    action: ReviewAction,
+    input: { version: number; note?: string | undefined },
+    correlationId: string,
+  ) {
+    return withTenantTransaction(this.pool, tenant, async (db, client) => {
+      const { rows } = await client.query<{
+        status: Status;
+        version: number;
+        optimization_run_id: string;
+      }>(
+        `SELECT status, version, optimization_run_id FROM recommendations
+         WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+        [recommendationId, tenant.organizationId],
+      );
+      const before = rows[0];
+      if (!before) throw new ApiError(404, 'NOT_FOUND', 'Recommendation not found');
+      if (before.version !== input.version) {
+        throw new ApiError(
+          409,
+          'VERSION_CONFLICT',
+          'Someone else changed this first. Reload it, then try again.',
+        );
+      }
+      const step = REVIEW_ACTIONS[action];
+      if (!(step.from as readonly Status[]).includes(before.status)) {
+        throw new ApiError(
+          409,
+          'INVALID_TRANSITION',
+          `A recommendation can't go from ${before.status} to ${step.to}.`,
+        );
+      }
+      const note = input.note || null;
+      if (action === 'reject' && !note) {
+        throw new ApiError(400, 'NOTE_REQUIRED', 'Say why the recommendation is rejected.');
+      }
+      await client.query(
+        `UPDATE recommendations
+         SET status = $2, version = version + 1, status_note = $3,
+             status_changed_by_user_id = $4, status_changed_at = now()
+         WHERE id = $1`,
+        [recommendationId, step.to, note, tenant.userId],
+      );
+      await client.query(
+        `INSERT INTO recommendation_status_events
+           (id, organization_id, recommendation_id, from_status, to_status, note, changed_by_user_id)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6)`,
+        [tenant.organizationId, recommendationId, before.status, step.to, note, tenant.userId],
+      );
+      await recordAllowed(db, tenant, {
+        action: `optimization.recommendation_${step.to.toLowerCase()}`,
+        correlationId,
+        targetType: 'recommendation',
+        targetId: recommendationId,
+        // The note stays in the event table: audit metadata never carries free text.
+        metadata: {
+          from: before.status,
+          to: step.to,
+          version: before.version + 1,
+          optimizationRunId: before.optimization_run_id,
+          hasNote: note !== null,
+        },
+      });
+      const run = await this.findRun(client, before.optimization_run_id);
+      const { rows: after } = await client.query<RecommendationRow>(
+        `SELECT ${RECOMMENDATION_COLUMNS} ${RECOMMENDATION_FROM} WHERE rec.id = $1`,
+        [recommendationId, run.sync_run_id],
+      );
+      const row = after[0];
+      if (!row) throw new Error('Recommendation not found after its review step');
+      return toRecommendationView(row, run);
     });
   }
 
@@ -240,6 +341,34 @@ export class OptimizationService {
        GROUP BY rule_code ORDER BY rule_code`,
       [runId],
     );
+    // Summed in Postgres, so the totals stay exact decimals (DON'T 16).
+    const { rows: totals } = await client.query<{
+      currency: string;
+      potential: string;
+      now: string;
+      at_renewal: string;
+      unknown: number;
+      unpriced: number;
+    }>(
+      `SELECT o.currency,
+              COALESCE(sum(se.potential_monthly), 0)::text AS potential,
+              COALESCE(sum(se.realizable_monthly)
+                FILTER (WHERE se.billing_realization = 'NOW'), 0)::text AS now,
+              COALESCE(sum(se.realizable_monthly)
+                FILTER (WHERE se.billing_realization = 'AT_RENEWAL'), 0)::text AS at_renewal,
+              count(se.recommendation_id)
+                FILTER (WHERE se.billing_realization = 'UNKNOWN')::int AS unknown,
+              COALESCE(sum(se.unpriced_licenses), 0)::int AS unpriced
+       FROM optimization_runs r
+       JOIN organizations o ON o.id = r.organization_id
+       LEFT JOIN recommendations rec ON rec.optimization_run_id = r.id
+       LEFT JOIN savings_estimates se ON se.recommendation_id = rec.id
+       WHERE r.id = $1
+       GROUP BY o.currency`,
+      [runId],
+    );
+    const total = totals[0];
+    if (!total) throw new Error('Assessment totals missing');
     return {
       id: run.id,
       connectionId: run.connection_id,
@@ -250,6 +379,14 @@ export class OptimizationService {
       ruleVersions: run.rule_versions,
       recommendationCount: run.recommendation_count,
       rules: rows.map((row) => ({ ruleCode: row.rule_code, count: row.count, seats: row.seats })),
+      savings: {
+        currency: total.currency,
+        potentialMonthly: total.potential,
+        realizableNowMonthly: total.now,
+        realizableAtRenewalMonthly: total.at_renewal,
+        unknownTermsCount: total.unknown,
+        unpricedLicenses: total.unpriced,
+      },
     };
   }
 }
@@ -264,7 +401,15 @@ interface RecommendationRow {
   seats: number;
   confidence: 'LOW' | 'MEDIUM' | 'HIGH';
   risk: 'LOW' | 'MEDIUM' | 'HIGH';
-  status: 'NEW' | 'REVIEW' | 'APPROVED' | 'REJECTED' | 'APPLIED';
+  status: Status;
+  version: number;
+  status_note: string | null;
+  status_changed_at: Date | null;
+  potential_monthly: string | null;
+  realizable_monthly: string | null;
+  billing_realization: 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN' | null;
+  realization_date: string | null;
+  unpriced_licenses: number;
   evidence: { label: string; value: string }[];
   blocking_reasons: string[];
   created_at: Date;
@@ -295,10 +440,15 @@ function toRecommendationView(row: RecommendationRow, run: RunRow) {
     confidence: row.confidence,
     risk: row.risk,
     status: row.status,
-    potentialMonthly: null,
-    realizableMonthly: null,
+    version: row.version,
+    statusNote: row.status_note,
+    statusChangedAt: row.status_changed_at,
+    potentialMonthly: row.potential_monthly,
+    realizableMonthly: row.realizable_monthly,
     currency: row.currency,
-    billingRealization: null,
+    billingRealization: row.billing_realization,
+    realizationDate: row.realization_date,
+    unpricedLicenses: row.unpriced_licenses,
     evidence: row.evidence,
     blockingReasons: row.blocking_reasons,
     createdAt: row.created_at,

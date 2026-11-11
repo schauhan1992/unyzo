@@ -5,7 +5,7 @@ import type { z } from 'zod';
 import { Contract } from '../http/contract.js';
 import { CorrelationId, CurrentTenant } from '../http/request.js';
 import { ZodPipe } from '../http/zod.pipe.js';
-import { OptimizationService } from './optimization.service.js';
+import { OptimizationService, type ReviewAction } from './optimization.service.js';
 
 const {
   startOptimizationRun,
@@ -14,7 +14,16 @@ const {
   listRecommendations,
   getOptimizationPolicy,
   setOptimizationPolicy,
+  reviewRecommendation,
+  approveRecommendation,
+  rejectRecommendation,
+  reopenRecommendation,
+  markRecommendationApplied,
 } = routes;
+
+type ReviewBody = z.output<typeof reviewRecommendation.body>;
+const reviewBody = new ZodPipe(reviewRecommendation.body);
+const recommendationId = new ZodPipe(reviewRecommendation.params.recommendationId);
 
 @Controller()
 export class OptimizationController {
@@ -69,5 +78,65 @@ export class OptimizationController {
     @CorrelationId() correlationId: string,
   ) {
     return this.optimization.setPolicy(tenant, body, correlationId);
+  }
+
+  @Contract(reviewRecommendation)
+  review(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('recommendationId', recommendationId) id: string,
+    @Body(reviewBody) body: ReviewBody,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.step(tenant, id, 'review', body, correlationId);
+  }
+
+  @Contract(approveRecommendation)
+  approve(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('recommendationId', recommendationId) id: string,
+    @Body(reviewBody) body: ReviewBody,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.step(tenant, id, 'approve', body, correlationId);
+  }
+
+  @Contract(rejectRecommendation)
+  reject(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('recommendationId', recommendationId) id: string,
+    @Body(reviewBody) body: ReviewBody,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.step(tenant, id, 'reject', body, correlationId);
+  }
+
+  @Contract(reopenRecommendation)
+  reopen(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('recommendationId', recommendationId) id: string,
+    @Body(reviewBody) body: ReviewBody,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.step(tenant, id, 'reopen', body, correlationId);
+  }
+
+  @Contract(markRecommendationApplied)
+  markApplied(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('recommendationId', recommendationId) id: string,
+    @Body(reviewBody) body: ReviewBody,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.step(tenant, id, 'mark-applied', body, correlationId);
+  }
+
+  private step(
+    tenant: TrustedTenantContext,
+    id: string,
+    action: ReviewAction,
+    body: ReviewBody,
+    correlationId: string,
+  ) {
+    return this.optimization.transition(tenant, id, action, body, correlationId);
   }
 }

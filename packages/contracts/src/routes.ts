@@ -224,7 +224,23 @@ const optimizationRunView = z.strictObject({
       seats: z.number().int().min(0),
     }),
   ),
+  // Monthly amounts estimated from the price book and terms on the run's date (ADR-020). Estimates
+  // only: nothing here is verified against a bill.
+  savings: z.strictObject({
+    currency,
+    potentialMonthly: money,
+    // Monthly terms: from the next bill.
+    realizableNowMonthly: money,
+    // Annual or three-year terms: only once the term ends (AT-012).
+    realizableAtRenewalMonthly: money,
+    // Recommendations whose terms aren't entered, so nothing realizable is claimed for them.
+    unknownTermsCount: z.number().int().min(0),
+    // Licenses with no price, left out of every amount.
+    unpricedLicenses: z.number().int().min(0),
+  }),
 });
+
+const recommendationStatus = z.enum(['NEW', 'REVIEW', 'APPROVED', 'REJECTED', 'APPLIED']);
 
 /** The recommendation evidence object of PRD section 7.1 (ADR-016). */
 const recommendationView = z.strictObject({
@@ -246,18 +262,60 @@ const recommendationView = z.strictObject({
   seats: z.number().int().min(0),
   confidence: level,
   risk: level,
-  status: z.enum(['NEW', 'REVIEW', 'APPROVED', 'REJECTED', 'APPLIED']),
-  // Money comes in Phase 2 slice 4. Until then these are always null.
+  status: recommendationStatus,
+  // Guards review actions: send it back with each change (409 VERSION_CONFLICT if stale).
+  version: z.number().int().min(1),
+  statusNote: z.string().nullable(),
+  statusChangedAt: timestamp.nullable(),
+  // ADR-020. Null potential: nothing involved has a price. Null realizable: terms unknown or NONE.
   potentialMonthly: money.nullable(),
   realizableMonthly: money.nullable(),
   currency,
-  billingRealization: z.string().nullable(),
+  // NOW, AT_RENEWAL (from realizationDate), NONE (frees no license) or UNKNOWN. Null: no estimate.
+  billingRealization: z.enum(['NOW', 'AT_RENEWAL', 'NONE', 'UNKNOWN']).nullable(),
+  realizationDate: z.iso.date().nullable(),
+  unpricedLicenses: z.number().int().min(0),
   evidence: z.array(z.strictObject({ label: z.string(), value: z.string() })),
   blockingReasons: z.array(z.enum(BLOCKING_REASON_CODES)),
   createdAt: timestamp,
 });
 
 const connectionId = { connectionId: z.uuid() };
+
+/** One review step (ADR-020). Records a decision in Unyzo: nothing changes Microsoft 365. */
+function reviewRoute(
+  id: string,
+  action: string,
+  summary: string,
+  permission: 'license.action.propose' | 'license.action.approve',
+) {
+  return defineRoute({
+    id,
+    method: 'POST',
+    path: `/v1/recommendations/{recommendationId}/${action}`,
+    summary: `${summary}. Changes nothing in Microsoft 365. Audited`,
+    tag: 'Optimization',
+    access: { kind: 'permission', permission },
+    status: 200,
+    params: { recommendationId: z.uuid() },
+    body: z.strictObject({
+      // The version last read, so two reviewers can't overwrite each other.
+      version: z.number().int().min(1),
+      note: z.string().trim().max(1000).optional(),
+    }),
+    bodyRequired: true,
+    response: recommendationView,
+    errors: [
+      { status: 400, description: 'NOTE_REQUIRED: rejecting needs a reason' },
+      { status: 404, description: 'No such recommendation in this organization' },
+      {
+        status: 409,
+        description:
+          'VERSION_CONFLICT: someone else changed it first; INVALID_TRANSITION: not from its status',
+      },
+    ],
+  });
+}
 
 /** The users list's filters, shared by its CSV export. */
 const userFilters = {
@@ -928,6 +986,37 @@ export const routes = {
       { status: 404, description: 'No such assessment in this organization' },
     ],
   }),
+
+  reviewRecommendation: reviewRoute(
+    'reviewRecommendation',
+    'review',
+    'Start reviewing a new recommendation',
+    'license.action.propose',
+  ),
+  approveRecommendation: reviewRoute(
+    'approveRecommendation',
+    'approve',
+    'Approve a recommendation for action',
+    'license.action.approve',
+  ),
+  rejectRecommendation: reviewRoute(
+    'rejectRecommendation',
+    'reject',
+    'Reject a recommendation, with a reason',
+    'license.action.approve',
+  ),
+  reopenRecommendation: reviewRoute(
+    'reopenRecommendation',
+    'reopen',
+    'Send an approved or rejected recommendation back to review',
+    'license.action.propose',
+  ),
+  markRecommendationApplied: reviewRoute(
+    'markRecommendationApplied',
+    'mark-applied',
+    'Record that an approved recommendation was carried out in Microsoft 365',
+    'license.action.propose',
+  ),
 
   getOptimizationPolicy: defineRoute({
     id: 'getOptimizationPolicy',
