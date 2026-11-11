@@ -371,6 +371,14 @@ export interface OptimizationRun {
   ruleVersions: Record<string, number>;
   recommendationCount: number;
   rules: { ruleCode: string; count: number; seats: number }[];
+  savings: {
+    currency: string;
+    potentialMonthly: string;
+    realizableNowMonthly: string;
+    realizableAtRenewalMonthly: string;
+    unknownTermsCount: number;
+    unpricedLicenses: number;
+  };
 }
 
 export interface Recommendation {
@@ -383,7 +391,16 @@ export interface Recommendation {
   seats: number;
   confidence: 'LOW' | 'MEDIUM' | 'HIGH';
   risk: 'LOW' | 'MEDIUM' | 'HIGH';
-  status: string;
+  status: 'NEW' | 'REVIEW' | 'APPROVED' | 'REJECTED' | 'APPLIED';
+  version: number;
+  statusNote: string | null;
+  statusChangedAt: string | null;
+  potentialMonthly: string | null;
+  realizableMonthly: string | null;
+  currency: string;
+  billingRealization: 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN' | null;
+  realizationDate: string | null;
+  unpricedLicenses: number;
   evidence: { label: string; value: string }[];
   blockingReasons: string[];
 }

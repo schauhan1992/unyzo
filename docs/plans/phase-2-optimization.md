@@ -1,8 +1,9 @@
 # Phase 2 plan: optimization
 
 - **Status:** Decisions D9 to D12 confirmed by the owner on 2026-11-09, as recommended (section 6).
-  Slices 1 (activity, ADR-014), 2 (subscriptions, terms and prices, ADR-015) and 3 (the rule engine with
-  OPT-001 to 004 and 008, ADR-016) are built. Slices 4 to 6 are not.
+  Slices 1 (activity, ADR-014), 2 (subscriptions, terms and prices, ADR-015), 3 (the rule engine with
+  OPT-001 to 004 and 008, ADR-016) and 4 (savings estimates and the review workflow, ADR-020) are built.
+  Slices 5 and 6 are not.
 - **Date:** 2026-11-09
 - **PRD scope:** UNY-021 to UNY-030 (section 10, Phase 2), with sections 5 (commercial and optimization
   tables), 6.2, 7, 7.1 and 9, DO 16 to 18, DON'T 06 to 10 and 16, and AT-009 to AT-012
@@ -73,8 +74,8 @@ recommendation can be explained later even after newer syncs.
 
 Recommendations move from **New** to **In review**, then **Approved** or **Rejected**, then **Done**,
 which someone marks after changing the license themselves in Microsoft. Each step is audited, needs a
-permission (`optimization.read`, `optimization.run`, `license.action.propose` or
-`license.action.approve`), and is guarded against two people changing the same item at once.
+permission (`license.action.propose`, or `license.action.approve` to approve or reject), and is
+guarded against two people changing the same item at once. ADR-020 has the details.
 
 ### Data model
 

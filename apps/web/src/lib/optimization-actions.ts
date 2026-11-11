@@ -49,3 +49,39 @@ export async function savePolicy(form: FormData): Promise<void> {
       : `/optimize?error=${errorCodeOf(result.body) ?? 'failed'}`,
   );
 }
+
+const REVIEW_ACTIONS = new Set(['review', 'approve', 'reject', 'reopen', 'mark-applied']);
+
+/**
+ * One review step on a recommendation, from the version shown. Records a decision in Unyzo only:
+ * nothing changes Microsoft 365. Returns to the same page of the same assessment.
+ */
+export async function reviewRecommendation(form: FormData): Promise<void> {
+  const organizationId = await organizationOrRedirect();
+  const action = text(form, 'action');
+  const id = text(form, 'recommendationId');
+  // Back to where the reviewer was: only this page's own parameters, never a free-form URL.
+  const back = new URLSearchParams();
+  for (const name of ['run', 'rule', 'cursor']) {
+    const value = text(form, name);
+    if (/^[A-Za-z0-9-]{1,64}$/.test(value)) back.set(name, value);
+  }
+  if (!REVIEW_ACTIONS.has(action) || !/^[0-9a-f-]{36}$/i.test(id)) {
+    back.set('error', 'failed');
+    redirect(`/optimize?${back}`);
+  }
+  const note = text(form, 'note');
+  const result = await apiSend(`/v1/recommendations/${id}/${action}`, {
+    method: 'POST',
+    organizationId,
+    body: {
+      version: Number.parseInt(text(form, 'version'), 10),
+      ...(note ? { note } : {}),
+    },
+  });
+  back.set(
+    result.status === 200 ? 'result' : 'error',
+    result.status === 200 ? 'reviewed' : (errorCodeOf(result.body) ?? 'failed'),
+  );
+  redirect(`/optimize?${back}`);
+}

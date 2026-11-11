@@ -12,7 +12,8 @@ import {
   type OptimizationRun,
   type Recommendation,
 } from '@/lib/api';
-import { savePolicy, startAssessment } from '@/lib/optimization-actions';
+import { formatDay, formatMoney } from '@/lib/format';
+import { reviewRecommendation, savePolicy, startAssessment } from '@/lib/optimization-actions';
 
 /** What each rule looks for, in plain words (PRD section 7). */
 const RULES: Record<string, { title: string; about: string }> = {
@@ -65,15 +66,108 @@ const REASONS: Record<string, string> = {
 
 const ERRORS: Record<string, string> = {
   NO_DATA: 'There is nothing to assess yet: wait for a sync to complete.',
-  VERSION_CONFLICT: 'Someone else changed the threshold first. Check it and save again.',
-  PERMISSION_DENIED: 'Your role can’t run assessments or change the threshold.',
+  VERSION_CONFLICT: 'Someone else changed this first. Check it and try again.',
+  PERMISSION_DENIED: 'Your role can’t do that.',
+  INVALID_TRANSITION: 'That step doesn’t apply any more: someone may have moved it on already.',
+  NOTE_REQUIRED: 'Say why when rejecting a recommendation.',
 };
+
+const STATUS: Record<Recommendation['status'], string> = {
+  NEW: 'New',
+  REVIEW: 'In review',
+  APPROVED: 'Approved',
+  REJECTED: 'Rejected',
+  APPLIED: 'Done',
+};
+
+interface Reviewer {
+  canPropose: boolean;
+  canApprove: boolean;
+  /** Where the page is, so a review step returns to it. */
+  place: { run: string; rule: string; cursor?: string | undefined };
+}
+
+/** What can be saved, and when, in words that don't overstate it (ADR-020, DON'T 06). */
+function SavingsLine({ recommendation: r }: { recommendation: Recommendation }) {
+  if (r.billingRealization === null) return null;
+  if (r.billingRealization === 'NONE') return <p>No saving: no license is freed.</p>;
+  const unpriced =
+    r.unpricedLicenses > 0
+      ? ` ${r.unpricedLicenses} ${r.unpricedLicenses === 1 ? 'license has' : 'licenses have'} no price in the price book.`
+      : '';
+  if (r.potentialMonthly === null) return <p>Estimated saving unknown.{unpriced}</p>;
+  const when =
+    r.billingRealization === 'NOW'
+      ? 'from the next bill (monthly terms)'
+      : r.billingRealization === 'AT_RENEWAL' && r.realizationDate
+        ? `only from ${formatDay(r.realizationDate)}, when the committed term ends`
+        : 'once the subscription’s terms are entered on the Subscriptions page';
+  return (
+    <p>
+      Estimated saving <strong>{formatMoney(r.potentialMonthly, r.currency)} a month</strong>,{' '}
+      {when}.{unpriced}
+    </p>
+  );
+}
+
+/** The review steps this person may take from the current status. Nothing changes Microsoft 365. */
+function ReviewControls({
+  recommendation: r,
+  reviewer,
+}: {
+  recommendation: Recommendation;
+  reviewer: Reviewer;
+}) {
+  const open = r.status === 'NEW' || r.status === 'REVIEW';
+  const steps = [
+    { action: 'review', label: 'Start review', allowed: reviewer.canPropose && r.status === 'NEW' },
+    { action: 'approve', label: 'Approve', allowed: reviewer.canApprove && open },
+    { action: 'reject', label: 'Reject', allowed: reviewer.canApprove && open },
+    {
+      action: 'mark-applied',
+      label: 'Mark as done',
+      allowed: reviewer.canPropose && r.status === 'APPROVED',
+    },
+    {
+      action: 'reopen',
+      label: 'Reopen',
+      allowed: reviewer.canPropose && (r.status === 'APPROVED' || r.status === 'REJECTED'),
+    },
+  ].filter((s) => s.allowed);
+  if (steps.length === 0) return null;
+  return (
+    <form action={reviewRecommendation} className="filters">
+      <input type="hidden" name="recommendationId" value={r.id} />
+      <input type="hidden" name="version" value={r.version} />
+      <input type="hidden" name="run" value={reviewer.place.run} />
+      <input type="hidden" name="rule" value={reviewer.place.rule} />
+      {reviewer.place.cursor ? (
+        <input type="hidden" name="cursor" value={reviewer.place.cursor} />
+      ) : null}
+      <label>
+        Note
+        <input name="note" maxLength={1000} placeholder="Needed to reject" />
+      </label>
+      {steps.map((s) => (
+        <button key={s.action} type="submit" name="action" value={s.action}>
+          {s.label}
+        </button>
+      ))}
+    </form>
+  );
+}
 
 function single(value: string | string[] | undefined): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function RecommendationItem({ recommendation: r }: { recommendation: Recommendation }) {
+function RecommendationItem({
+  recommendation: r,
+  reviewer,
+}: {
+  recommendation: Recommendation;
+  reviewer: Reviewer;
+}) {
   const name =
     r.user?.displayName ?? r.user?.userPrincipalName ?? r.sku?.skuPartNumber ?? 'Your tenant';
   const reason =
@@ -93,8 +187,11 @@ function RecommendationItem({ recommendation: r }: { recommendation: Recommendat
           : r.seats === 1
             ? 'license'
             : 'licenses'}{' '}
-        · confidence {r.confidence.toLowerCase()} · risk {r.risk.toLowerCase()}
+        · confidence {r.confidence.toLowerCase()} · risk {r.risk.toLowerCase()} ·{' '}
+        <strong>{STATUS[r.status]}</strong>
       </p>
+      {r.statusNote ? <p className="muted">Note: {r.statusNote}</p> : null}
+      <SavingsLine recommendation={r} />
       {reason ? <p>{REASONS[reason.value] ?? reason.value}</p> : null}
       <dl className="evidence">
         {r.evidence
@@ -113,6 +210,7 @@ function RecommendationItem({ recommendation: r }: { recommendation: Recommendat
           ))}
         </ul>
       ) : null}
+      {r.ruleCode === 'OPT-008' ? null : <ReviewControls recommendation={r} reviewer={reviewer} />}
     </li>
   );
 }
@@ -145,8 +243,8 @@ export default async function OptimizePage({
   if ([organization, connections, policy].some((r) => r.kind === 'unauthenticated')) {
     redirect('/sign-in');
   }
-  const canRun =
-    organization.kind === 'ok' && organization.data.permissions.includes('optimization.run');
+  const permissions: string[] = organization.kind === 'ok' ? organization.data.permissions : [];
+  const canRun = permissions.includes('optimization.run');
   const connection =
     connections.kind === 'ok' ? primaryConnection(connections.data.data) : undefined;
   const runs = connection
@@ -175,6 +273,11 @@ export default async function OptimizePage({
         Recommendations from fixed, explainable rules. Unyzo changes nothing in Microsoft 365: you
         decide what to do.
       </p>
+      {single(params.result) === 'reviewed' ? (
+        <Notice title="Saved">
+          The recommendation’s status is updated. Nothing changed in Microsoft 365.
+        </Notice>
+      ) : null}
       {single(params.result) === 'policy-saved' ? (
         <Notice title="Saved">The new threshold applies to the next assessment.</Notice>
       ) : null}
@@ -238,6 +341,46 @@ export default async function OptimizePage({
                 {run.inactiveDays} days
                 {run.activity.reportDate ? `, activity as of ${run.activity.reportDate}` : ''}.
               </p>
+              {run.recommendationCount === 0 ? null : (
+                <section className="panel">
+                  <h2>Estimated monthly savings</h2>
+                  <p>
+                    <strong>
+                      {formatMoney(run.savings.potentialMonthly, run.savings.currency)}
+                    </strong>{' '}
+                    if every recommendation is acted on, at the prices in force on the assessment’s
+                    date. Of that:
+                  </p>
+                  <ul className="plain-list">
+                    <li>
+                      {formatMoney(run.savings.realizableNowMonthly, run.savings.currency)} from the
+                      next bill, on monthly terms
+                    </li>
+                    <li>
+                      {formatMoney(run.savings.realizableAtRenewalMonthly, run.savings.currency)}{' '}
+                      only once annual or three-year terms end
+                    </li>
+                    {run.savings.unknownTermsCount > 0 ? (
+                      <li>
+                        {run.savings.unknownTermsCount}{' '}
+                        {run.savings.unknownTermsCount === 1 ? 'recommendation' : 'recommendations'}{' '}
+                        without known terms: enter them on the{' '}
+                        <Link href="/subscriptions">Subscriptions</Link> page
+                      </li>
+                    ) : null}
+                    {run.savings.unpricedLicenses > 0 ? (
+                      <li>
+                        {run.savings.unpricedLicenses}{' '}
+                        {run.savings.unpricedLicenses === 1 ? 'license' : 'licenses'} without a
+                        price, left out of these amounts
+                      </li>
+                    ) : null}
+                  </ul>
+                  <p className="muted">
+                    Estimates, not verified against a bill. Unyzo changes nothing in Microsoft 365.
+                  </p>
+                </section>
+              )}
               {run.rules.length === 0 ? (
                 <Notice title="Nothing found">No rule found anything in this assessment.</Notice>
               ) : (
@@ -265,7 +408,15 @@ export default async function OptimizePage({
                     <p>{RULES[rule]?.about}</p>
                     <ul className="plain-list recommendation-list">
                       {page.data.data.map((r) => (
-                        <RecommendationItem key={r.id} recommendation={r} />
+                        <RecommendationItem
+                          key={r.id}
+                          recommendation={r}
+                          reviewer={{
+                            canPropose: permissions.includes('license.action.propose'),
+                            canApprove: permissions.includes('license.action.approve'),
+                            place: { run: run.id, rule, cursor },
+                          }}
+                        />
                       ))}
                     </ul>
                     <nav className="pager" aria-label="Pages">

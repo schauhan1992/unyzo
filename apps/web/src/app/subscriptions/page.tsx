@@ -15,6 +15,7 @@ import {
   type SubscriptionList,
 } from '@/lib/api';
 import { addPrice, removePrice, saveTerms } from '@/lib/commercial-actions';
+import { formatDay, formatMoney } from '@/lib/format';
 
 const COMMITMENTS: Record<Commitment, string> = {
   MONTHLY: 'Monthly',
@@ -36,26 +37,6 @@ const ERRORS: Record<string, string> = {
     'Something in the form wasn’t valid. Prices need up to 4 decimal places, such as 1234.50.',
   PERMISSION_DENIED: 'Your role can’t change prices or terms.',
 };
-
-/**
- * A decimal string such as "12345.5000" shown as "12,345.50", by text alone: the amount never
- * becomes a JavaScript number (DON'T 16). Places beyond two are kept only when they aren't zero.
- */
-function formatMoney(amount: string, currency: string): string {
-  const [whole = '0', fraction = ''] = amount.split('.');
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  const decimals = fraction.replace(/0+$/, '').padEnd(2, '0');
-  return `${currency} ${grouped}.${decimals}`;
-}
-
-function formatDay(value: string): string {
-  return new Date(`${value.slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
-}
 
 function TermsForm({
   connectionId,

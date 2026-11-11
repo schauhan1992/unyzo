@@ -403,5 +403,35 @@ export const recommendations = pgTable('recommendations', {
     .notNull()
     .default(sql`'{}'`),
   sortKey: text('sort_key').notNull().default(''),
+  version: integer('version').notNull().default(1),
+  statusNote: text('status_note'),
+  statusChangedByUserId: uuid('status_changed_by_user_id'),
+  statusChangedAt: timestamptz('status_changed_at'),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
+});
+
+export type BillingRealization = 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN';
+
+/** Money as numeric strings, never JavaScript numbers (DON'T 16). */
+export const savingsEstimates = pgTable('savings_estimates', {
+  recommendationId: uuid('recommendation_id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  currency: char('currency', { length: 3 }).notNull(),
+  potentialMonthly: numeric('potential_monthly', { precision: 18, scale: 4 }),
+  realizableMonthly: numeric('realizable_monthly', { precision: 18, scale: 4 }),
+  billingRealization: text('billing_realization').notNull().$type<BillingRealization>(),
+  realizationDate: date('realization_date', { mode: 'string' }),
+  unpricedLicenses: integer('unpriced_licenses').notNull().default(0),
+  basis: jsonb('basis').notNull(),
+});
+
+export const recommendationStatusEvents = pgTable('recommendation_status_events', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  recommendationId: uuid('recommendation_id').notNull(),
+  fromStatus: text('from_status').notNull(),
+  toStatus: text('to_status').notNull(),
+  note: text('note'),
+  changedByUserId: uuid('changed_by_user_id'),
+  changedAt: timestamptz('changed_at').notNull().defaultNow(),
 });
