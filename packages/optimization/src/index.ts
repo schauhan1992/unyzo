@@ -1,5 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
+import { DOWNGRADE_PAIRS, SERVICE_PLAN_NAMES } from './downgrades.js';
+
+export { DOWNGRADE_CATALOG_VERSION, DOWNGRADE_PAIRS, SERVICE_PLAN_NAMES } from './downgrades.js';
+export type { DowngradePair } from './downgrades.js';
 
 /**
  * The optimization engine (ADR-016, PRD section 7). Deterministic rules over one sync snapshot: each
@@ -23,6 +27,12 @@ export const BLOCKING_REASONS = [
   'KEEP_GROUP_ASSIGNMENT',
   // OPT-008: the evidence needed for a rule is missing (DON'T 09).
   'INSUFFICIENT_EVIDENCE',
+  // OPT-005: Unyzo can't see whether premium features are needed, only that they're off (AT-011).
+  'CHECK_PREMIUM_FEATURES',
+  // OPT-006: a change has to be made before the notice deadline, or the term renews as it is.
+  'DECIDE_BY_NOTICE_DEADLINE',
+  // OPT-007: merging subscriptions depends on co-termination and pricing Unyzo can't see.
+  'CHECK_COTERMINATION_AND_PRICING',
 ] as const;
 export type BlockingReason = (typeof BLOCKING_REASONS)[number];
 
@@ -41,12 +51,22 @@ export const RULE_VERSIONS = {
   'OPT-002': 1,
   'OPT-003': 1,
   'OPT-004': 1,
+  // Changes whenever the downgrade catalog does (DOWNGRADE_CATALOG_VERSION).
+  'OPT-005': 1,
+  'OPT-006': 1,
+  'OPT-007': 1,
   'OPT-008': 1,
 } as const;
 export type RuleCode = keyof typeof RULE_VERSIONS;
 
 /** A usage report older than this, from the run's date, is too old to call anyone inactive. */
 export const STALE_REPORT_DAYS = 7;
+
+/** OPT-006: a renewal within this many days, or a notice deadline within RENEWAL_NOTICE_DAYS. */
+export const RENEWAL_HORIZON_DAYS = 90;
+export const RENEWAL_NOTICE_DAYS = 30;
+/** OPT-006 is high risk when the notice deadline is this close, or has passed. */
+export const RENEWAL_URGENT_DAYS = 14;
 
 export interface AssessmentInput {
   organizationId: string;
@@ -63,9 +83,10 @@ export interface AssessmentInput {
 
 interface RecommendationRow {
   rule_code: RuleCode;
-  target_type: 'USER' | 'SKU' | 'CONNECTION';
+  target_type: 'USER' | 'SKU' | 'SUBSCRIPTION' | 'CONNECTION';
   provider_user_object_id: string | null;
   sku_id: string | null;
+  subscription_id?: string | null;
   seats: number;
   confidence: Level;
   risk: Level;
@@ -227,6 +248,162 @@ async function directAndInherited(client: pg.PoolClient, input: AssessmentInput)
   return rows;
 }
 
+/** The downgrade catalog, as the JSON the rule and the savings estimate read. */
+const PAIRS_JSON = JSON.stringify(
+  DOWNGRADE_PAIRS.map((pair) => ({
+    from_sku: pair.from.skuId,
+    to_sku: pair.to.skuId,
+    to_part: pair.to.partNumber,
+    to_name: pair.to.name,
+    smaller: pair.smallerPlanIds,
+    ignored: pair.ignoredPlanIds,
+  })),
+);
+const PLAN_NAMES_JSON = JSON.stringify(SERVICE_PLAN_NAMES);
+
+/**
+ * OPT-005 (decision D12, D13, AT-011): an enabled user on a bigger plan in the downgrade catalog who
+ * has every premium feature of it turned off, in every assignment they hold it from. Premium means a
+ * per-user feature the tenant's copy of the bigger plan has, the smaller plan doesn't, and the catalog
+ * doesn't ignore, so a feature Unyzo doesn't know counts as premium. If any is on, there's no
+ * recommendation: usage reports can't show whether it's needed. Never high confidence. A snapshot
+ * without service plans (synced before slice 5) finds nothing.
+ */
+async function oversizedPlans(client: pg.PoolClient, input: AssessmentInput) {
+  const { rows } = await client.query<RecommendationRow>(
+    `WITH pairs AS (
+       SELECT * FROM jsonb_to_recordset($2::jsonb) AS p(from_sku uuid, to_sku uuid, to_part text,
+         to_name text, smaller jsonb, ignored jsonb)
+     ),
+     premium AS (
+       SELECT p.from_sku, p.to_part, p.to_name, s.sku_part_number, (sp->>'id')::uuid AS plan_id,
+              COALESCE($3::jsonb->>(sp->>'id'), sp->>'name') AS plan_name
+       FROM pairs p
+       JOIN tenant_skus s ON s.sync_run_id = $1 AND s.sku_id = p.from_sku
+       CROSS JOIN LATERAL jsonb_array_elements(s.service_plans) sp
+       WHERE sp->>'appliesTo' = 'User'
+         AND NOT p.smaller ? (sp->>'id') AND NOT p.ignored ? (sp->>'id')
+     ),
+     features AS (
+       -- A feature is on for a user when any assignment of that product leaves it on.
+       SELECT a.user_object_id, pr.from_sku, pr.plan_id, pr.plan_name,
+              bool_or(NOT pr.plan_id = ANY (a.disabled_plans)) AS is_on,
+              bool_or(a.assigned_by_group IS NOT NULL) AS inherited
+       FROM license_assignments a
+       JOIN premium pr ON pr.from_sku = a.sku_id
+       WHERE a.sync_run_id = $1
+       GROUP BY a.user_object_id, pr.from_sku, pr.plan_id, pr.plan_name
+     ),
+     candidates AS (
+       SELECT user_object_id, from_sku,
+              string_agg(plan_name, ', ' ORDER BY plan_name) AS names,
+              count(*)::int AS feature_count, bool_or(inherited) AS inherited
+       FROM features GROUP BY user_object_id, from_sku
+       HAVING NOT bool_or(is_on)
+     )
+     SELECT 'OPT-005' AS rule_code, 'USER' AS target_type, u.object_id AS provider_user_object_id,
+            c.from_sku AS sku_id, 1 AS seats, 'MEDIUM' AS confidence, 'MEDIUM' AS risk,
+            jsonb_build_array(
+              jsonb_build_object('label', 'Current plan', 'value', pl.sku_part_number),
+              jsonb_build_object('label', 'Smaller plan', 'value', pl.to_name),
+              jsonb_build_object('label', 'Premium features, all turned off', 'value', c.names),
+              jsonb_build_object('label', 'Premium features checked', 'value',
+                c.feature_count::text)) AS evidence,
+            CASE WHEN c.inherited
+              THEN ARRAY['CHECK_PREMIUM_FEATURES', 'INHERITED_FROM_GROUP']
+              ELSE ARRAY['CHECK_PREMIUM_FEATURES'] END AS blocking_reasons,
+            u.sort_name AS sort_key
+     FROM candidates c
+     JOIN provider_users u ON u.sync_run_id = $1 AND u.object_id = c.user_object_id
+     JOIN LATERAL (
+       SELECT DISTINCT sku_part_number, to_name FROM premium WHERE from_sku = c.from_sku
+     ) pl ON true
+     WHERE u.account_enabled IS TRUE`,
+    [input.syncRunId, PAIRS_JSON, PLAN_NAMES_JSON],
+  );
+  return rows;
+}
+
+/**
+ * The billed subscriptions in the snapshot, with their renewal date (the entered term end, else
+ * Microsoft's next lifecycle date) and notice deadline. Trials and ended subscriptions renew nothing.
+ */
+const BILLED_SUBSCRIPTIONS = `
+  SELECT s.subscription_id, s.commerce_subscription_id, s.sku_id, s.sku_part_number,
+         s.total_licenses, t.commitment, t.notice_days,
+         e.renews, e.renews - COALESCE(t.notice_days, 0) AS decide_by
+  FROM commercial_subscriptions s
+  LEFT JOIN subscription_terms t
+    ON t.connection_id = s.connection_id AND t.subscription_id = s.subscription_id
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(t.term_end, (s.next_lifecycle_at AT TIME ZONE 'UTC')::date) AS renews
+  ) e
+  WHERE s.sync_run_id = $1 AND NOT s.is_trial AND s.status IN ('Enabled', 'Warning')`;
+
+/**
+ * OPT-006: a reminder for each billed subscription renewing within RENEWAL_HORIZON_DAYS, or whose
+ * notice deadline is within RENEWAL_NOTICE_DAYS. A date, so high confidence when the terms are
+ * entered; medium when only Microsoft's date is known. No money: it's a prompt to decide.
+ */
+async function upcomingRenewals(client: pg.PoolClient, input: AssessmentInput) {
+  const { rows } = await client.query<RecommendationRow>(
+    `WITH subs AS (${BILLED_SUBSCRIPTIONS})
+     SELECT 'OPT-006' AS rule_code, 'SUBSCRIPTION' AS target_type,
+            NULL AS provider_user_object_id, s.sku_id, s.subscription_id,
+            s.total_licenses AS seats,
+            CASE WHEN s.commitment IS NULL THEN 'MEDIUM' ELSE 'HIGH' END AS confidence,
+            CASE WHEN s.decide_by <= $2::date + $5::int THEN 'HIGH' ELSE 'MEDIUM' END AS risk,
+            jsonb_build_array(
+              jsonb_build_object('label', 'Product', 'value', s.sku_part_number),
+              jsonb_build_object('label', 'Subscription', 'value',
+                COALESCE(s.commerce_subscription_id, s.subscription_id::text)),
+              jsonb_build_object('label', 'Renews', 'value', s.renews::text),
+              jsonb_build_object('label', 'Decide by', 'value',
+                CASE WHEN s.decide_by < $2::date THEN s.decide_by::text || ' (passed)'
+                     ELSE s.decide_by::text END),
+              jsonb_build_object('label', 'Commitment', 'value',
+                COALESCE(s.commitment, 'Not entered')),
+              jsonb_build_object('label', 'Licenses bought', 'value', s.total_licenses::text),
+              jsonb_build_object('label', 'Licenses assigned, for this product', 'value',
+                COALESCE(ts.consumed_units::text, 'Unknown'))) AS evidence,
+            ARRAY['DECIDE_BY_NOTICE_DEADLINE'] AS blocking_reasons,
+            s.decide_by::text || ' ' || s.sku_part_number AS sort_key
+     FROM subs s
+     LEFT JOIN tenant_skus ts ON ts.sync_run_id = $1 AND ts.sku_id = s.sku_id
+     WHERE s.renews IS NOT NULL AND s.renews >= $2::date
+       AND (s.renews <= $2::date + $3::int OR s.decide_by <= $2::date + $4::int)`,
+    [input.syncRunId, input.today, RENEWAL_HORIZON_DAYS, RENEWAL_NOTICE_DAYS, RENEWAL_URGENT_DAYS],
+  );
+  return rows;
+}
+
+/**
+ * OPT-007: two or more billed subscriptions for the same product. Review only: whether they can be
+ * merged depends on co-termination and pricing that Unyzo can't see. No money.
+ */
+async function duplicateSubscriptions(client: pg.PoolClient, input: AssessmentInput) {
+  const { rows } = await client.query<RecommendationRow>(
+    `WITH subs AS (${BILLED_SUBSCRIPTIONS})
+     SELECT 'OPT-007' AS rule_code, 'SKU' AS target_type, NULL AS provider_user_object_id,
+            s.sku_id, sum(s.total_licenses)::int AS seats, 'LOW' AS confidence, 'LOW' AS risk,
+            jsonb_build_array(
+              jsonb_build_object('label', 'Product', 'value', min(s.sku_part_number)),
+              jsonb_build_object('label', 'Subscriptions', 'value', count(*)::text),
+              jsonb_build_object('label', 'Each', 'value', string_agg(
+                COALESCE(s.commerce_subscription_id, s.subscription_id::text) || ': '
+                  || s.total_licenses::text || ' licenses, renews '
+                  || COALESCE(s.renews::text, 'unknown'),
+                '; ' ORDER BY s.renews NULLS LAST, s.subscription_id))) AS evidence,
+            ARRAY['CHECK_COTERMINATION_AND_PRICING'] AS blocking_reasons,
+            min(s.sku_part_number) AS sort_key
+     FROM subs s
+     GROUP BY s.sku_id
+     HAVING count(*) > 1`,
+    [input.syncRunId],
+  );
+  return rows;
+}
+
 /**
  * OPT-008: where activity evidence is missing, say so explicitly instead of guessing (DON'T 09).
  * One result for the whole tenant: the reason, and how many licensed, enabled users it affects.
@@ -281,12 +458,15 @@ export async function runAssessment(
   input: AssessmentInput,
 ): Promise<{ runId: string; count: number }> {
   const gap = activityGap(input);
-  const rows = [
+  const rows: RecommendationRow[] = [
     ...(await unassignedSeats(client, input)),
     // Only with fresh, named activity: otherwise OPT-008 says why (DON'T 09).
     ...(gap === null ? await inactiveUsers(client, input) : []),
     ...(await disabledLicensed(client, input)),
     ...(await directAndInherited(client, input)),
+    ...(await oversizedPlans(client, input)),
+    ...(await upcomingRenewals(client, input)),
+    ...(await duplicateSubscriptions(client, input)),
     ...(await insufficientEvidence(client, input, gap)),
   ];
 
@@ -312,13 +492,14 @@ export async function runAssessment(
   for (let i = 0; i < rows.length; i += INSERT_BATCH) {
     await client.query(
       `INSERT INTO recommendations (id, organization_id, optimization_run_id, rule_code,
-         rule_version, target_type, provider_user_object_id, sku_id, seats, confidence, risk,
-         evidence, blocking_reasons, sort_key)
+         rule_version, target_type, provider_user_object_id, sku_id, subscription_id, seats, confidence,
+         risk, evidence, blocking_reasons, sort_key)
        SELECT gen_random_uuid(), $1, $2, r.rule_code, r.rule_version, r.target_type,
-         r.provider_user_object_id, r.sku_id, r.seats, r.confidence, r.risk, r.evidence,
+         r.provider_user_object_id, r.sku_id, r.subscription_id, r.seats, r.confidence, r.risk, r.evidence,
          r.blocking_reasons, r.sort_key
        FROM jsonb_to_recordset($3::jsonb) AS r(rule_code text, rule_version int,
-         target_type text, provider_user_object_id uuid, sku_id uuid, seats int, confidence text,
+         target_type text, provider_user_object_id uuid, sku_id uuid, subscription_id uuid,
+         seats int, confidence text,
          risk text, evidence jsonb, blocking_reasons text[], sort_key text)`,
       [
         input.organizationId,
@@ -327,6 +508,7 @@ export async function runAssessment(
           rows.slice(i, i + INSERT_BATCH).map((row) => ({
             ...row,
             rule_version: RULE_VERSIONS[row.rule_code],
+            subscription_id: row.subscription_id ?? null,
             sort_key: row.sort_key ?? '',
           })),
         ),
@@ -342,8 +524,12 @@ export async function runAssessment(
  * date, in Postgres numeric: no amount ever passes through a JavaScript number (DON'T 16).
  *
  * - Licenses concerned: an OPT-001 product's spare seats, or each product an OPT-002 or OPT-003 user
- *   holds (once per product). OPT-004 frees no seat, so it saves nothing. OPT-008 has no estimate.
+ *   holds (once per product). OPT-004, OPT-006 and OPT-007 free no seat, so they save nothing.
+ *   OPT-008 has no estimate.
  * - Potential: licenses × today's price. Products without a price are counted, not guessed.
+ * - OPT-005 (ADR-021): the bigger plan's price minus the smaller plan's, never below zero, and only
+ *   when both have a price. When it can be realized depends on the bigger plan's terms alone. A user
+ *   OPT-002 already counts in full gets NONE instead, so no saving is counted twice.
  * - Realizable, per product's subscriptions in the snapshot: all monthly terms give NOW. Any annual
  *   or three-year term gives AT_RENEWAL, from the earliest term end: a commitment can't be reduced
  *   sooner (DON'T 07, AT-012). Missing terms, a missing end date or no subscription data give
@@ -352,22 +538,38 @@ export async function runAssessment(
 async function estimateSavings(client: pg.PoolClient, input: AssessmentInput, runId: string) {
   await client.query(
     `WITH org AS (SELECT currency FROM organizations WHERE id = $3),
+     pairs AS (
+       SELECT * FROM jsonb_to_recordset($5::jsonb) AS p(from_sku uuid, to_sku uuid)
+     ),
      recs AS (
        SELECT id, rule_code, sku_id, seats, provider_user_object_id
        FROM recommendations WHERE optimization_run_id = $1
      ),
+     -- Users OPT-002 already counts in full: their OPT-005 saving would be counted twice.
+     inactive AS (
+       SELECT provider_user_object_id FROM recs WHERE rule_code = 'OPT-002'
+     ),
      lines AS (
-       SELECT r.id AS rec_id, r.sku_id, r.seats AS quantity
+       -- sign: 1 for a license given up, -1 for the smaller plan taken instead (OPT-005).
+       SELECT r.id AS rec_id, r.rule_code, r.sku_id, r.seats AS quantity, 1 AS sign
        FROM recs r WHERE r.rule_code = 'OPT-001'
        UNION ALL
-       SELECT r.id, a.sku_id, 1
+       SELECT r.id, r.rule_code, a.sku_id, 1, 1
        FROM recs r
        JOIN (SELECT DISTINCT user_object_id, sku_id FROM license_assignments
              WHERE sync_run_id = $2) a ON a.user_object_id = r.provider_user_object_id
        WHERE r.rule_code IN ('OPT-002', 'OPT-003')
+       UNION ALL
+       SELECT r.id, r.rule_code, side.sku_id, 1, side.sign
+       FROM recs r
+       JOIN pairs p ON p.from_sku = r.sku_id
+       CROSS JOIN LATERAL (VALUES (p.from_sku, 1), (p.to_sku, -1)) AS side(sku_id, sign)
+       WHERE r.rule_code = 'OPT-005'
+         AND r.provider_user_object_id NOT IN (SELECT provider_user_object_id FROM inactive)
      ),
      priced AS (
-       SELECT l.rec_id, l.sku_id, l.quantity, p.unit_price_monthly AS price, p.effective_from
+       SELECT l.rec_id, l.rule_code, l.sku_id, l.quantity, l.sign, p.unit_price_monthly AS price,
+              p.effective_from
        FROM lines l
        LEFT JOIN LATERAL (
          SELECT pb.unit_price_monthly, pb.effective_from FROM price_book_entries pb, org
@@ -393,24 +595,30 @@ async function estimateSavings(client: pg.PoolClient, input: AssessmentInput, ru
        GROUP BY s.sku_id
      ),
      realized AS (
+       -- Only what's given up depends on its terms: the smaller plan taken instead has no say.
        SELECT p.*,
-              CASE WHEN tm.sku_id IS NULL OR tm.missing OR tm.end_unknown THEN 'UNKNOWN'
+              CASE WHEN p.sign < 0 THEN NULL
+                   WHEN tm.sku_id IS NULL OR tm.missing OR tm.end_unknown THEN 'UNKNOWN'
                    WHEN tm.all_monthly THEN 'NOW' ELSE 'AT_RENEWAL' END AS realization,
-              CASE WHEN NOT tm.all_monthly THEN tm.renews END AS renews
+              CASE WHEN p.sign > 0 AND NOT tm.all_monthly THEN tm.renews END AS renews
        FROM priced p LEFT JOIN terms tm ON tm.sku_id = p.sku_id
      ),
      estimates AS (
        SELECT rec_id,
-              sum(quantity * price) FILTER (WHERE price IS NOT NULL) AS potential,
+              CASE WHEN min(rule_code) = 'OPT-005'
+                THEN CASE WHEN bool_or(price IS NULL) THEN NULL
+                          ELSE GREATEST(sum(sign * quantity * price), 0) END
+                ELSE sum(quantity * price) FILTER (WHERE price IS NOT NULL) END AS potential,
               bool_or(realization = 'UNKNOWN') AS unknown,
               bool_or(realization = 'AT_RENEWAL') AS at_renewal,
               min(renews) AS renews,
-              COALESCE(sum(quantity) FILTER (WHERE price IS NULL), 0)::int AS unpriced,
+              CASE WHEN min(rule_code) = 'OPT-005' THEN bool_or(price IS NULL)::int
+                ELSE COALESCE(sum(quantity) FILTER (WHERE price IS NULL), 0)::int END AS unpriced,
               jsonb_agg(jsonb_build_object(
-                'skuId', sku_id, 'licenses', quantity,
+                'skuId', sku_id, 'licenses', sign * quantity,
                 'unitPriceMonthly', price::text, 'priceFrom', effective_from::text,
                 'realization', realization, 'termEnds', renews::text)
-                ORDER BY sku_id) AS basis
+                ORDER BY sign DESC, sku_id) AS basis
        FROM realized GROUP BY rec_id
      )
      INSERT INTO savings_estimates (recommendation_id, organization_id, currency,
@@ -424,7 +632,13 @@ async function estimateSavings(client: pg.PoolClient, input: AssessmentInput, ru
      FROM estimates e, org
      UNION ALL
      SELECT r.id, $3, org.currency, NULL, NULL, 'NONE', NULL, 0, '[]'::jsonb
-     FROM recs r, org WHERE r.rule_code = 'OPT-004'`,
-    [runId, input.syncRunId, input.organizationId, input.today],
+     FROM recs r, org WHERE r.rule_code IN ('OPT-004', 'OPT-006', 'OPT-007')
+     UNION ALL
+     SELECT r.id, $3, org.currency, NULL, NULL, 'NONE', NULL, 0,
+            jsonb_build_array(jsonb_build_object('countedIn', 'OPT-002'))
+     FROM recs r, org
+     WHERE r.rule_code = 'OPT-005'
+       AND r.provider_user_object_id IN (SELECT provider_user_object_id FROM inactive)`,
+    [runId, input.syncRunId, input.organizationId, input.today, PAIRS_JSON],
   );
 }

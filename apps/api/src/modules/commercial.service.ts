@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { recordAllowed } from '@unyzo/auditing';
+import { RENEWAL_HORIZON_DAYS, RENEWAL_NOTICE_DAYS } from '@unyzo/optimization';
 import { withTenantTransaction, type TrustedTenantContext } from '@unyzo/tenancy';
 import type pg from 'pg';
 import { ApiError } from '../http/errors.js';
@@ -161,6 +162,114 @@ export class CommercialService {
     });
   }
 
+  /**
+   * The renewals pipeline (UNY-030, ADR-021): every billed subscription in each connection's last
+   * complete sync, with its renewal date, notice deadline, today's cost and any recorded decision,
+   * soonest deadline first. Dates nobody knows stay null: nothing is guessed.
+   */
+  renewals(tenant: TrustedTenantContext) {
+    return withTenantTransaction(this.pool, tenant, async (_db, client) => {
+      const { rows: org } = await client.query<{ currency: string; today: string }>(
+        'SELECT currency, current_date::text AS today FROM organizations WHERE id = $1',
+        [tenant.organizationId],
+      );
+      const organization = org[0];
+      if (!organization) throw new ApiError(404, 'NOT_FOUND', 'Organization not found');
+      const { rows } = await client.query<RenewalRow>(RENEWALS_QUERY, [
+        tenant.organizationId,
+        organization.currency,
+      ]);
+      return {
+        currency: organization.currency,
+        today: organization.today,
+        data: rows.map(toRenewalView),
+      };
+    });
+  }
+
+  /**
+   * Records what the organization plans to do at renewal (decision D14), guarded like the terms:
+   * `version: null` the first time, then the version read. Changes nothing in Microsoft 365. Audited,
+   * without the note, which is free text.
+   */
+  setRenewalDecision(
+    tenant: TrustedTenantContext,
+    connectionId: string,
+    subscriptionId: string,
+    input: RenewalDecisionInput,
+    correlationId: string,
+  ) {
+    const id = subscriptionId.toLowerCase();
+    return withTenantTransaction(this.pool, tenant, async (db, client) => {
+      const { rows: present } = await client.query(
+        `SELECT 1 FROM commercial_subscriptions s
+         JOIN provider_connections c ON c.current_sync_run_id = s.sync_run_id
+         WHERE c.id = $1 AND c.organization_id = $2 AND s.subscription_id = $3`,
+        [connectionId, tenant.organizationId, id],
+      );
+      if (present.length === 0) {
+        throw new ApiError(404, 'NOT_FOUND', 'Subscription not found in the last complete sync');
+      }
+      const { rows: existing } = await client.query<DecisionRow>(
+        `SELECT decision, target_licenses, note, version, updated_at FROM renewal_decisions
+         WHERE organization_id = $1 AND connection_id = $2 AND subscription_id = $3
+         FOR UPDATE`,
+        [tenant.organizationId, connectionId, id],
+      );
+      const before = existing[0];
+      if ((before?.version ?? null) !== input.version) {
+        throw new ApiError(
+          409,
+          'VERSION_CONFLICT',
+          'Someone else changed this decision first. Reload it, then save again.',
+        );
+      }
+      const note = input.note || null;
+      const values = [
+        tenant.organizationId,
+        connectionId,
+        id,
+        input.decision,
+        input.targetLicenses,
+        note,
+        tenant.userId,
+      ];
+      const { rows: saved } = before
+        ? await client.query<DecisionRow>(
+            `UPDATE renewal_decisions
+             SET decision = $4, target_licenses = $5, note = $6, version = version + 1,
+                 updated_by_user_id = $7, updated_at = now()
+             WHERE organization_id = $1 AND connection_id = $2 AND subscription_id = $3
+             RETURNING decision, target_licenses, note, version, updated_at`,
+            values,
+          )
+        : await client.query<DecisionRow>(
+            `INSERT INTO renewal_decisions (id, organization_id, connection_id, subscription_id,
+               decision, target_licenses, note, updated_by_user_id)
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7)
+             RETURNING decision, target_licenses, note, version, updated_at`,
+            values,
+          );
+      const after = saved[0];
+      if (!after) throw new Error('Renewal decision was not saved');
+      await recordAllowed(db, tenant, {
+        action: 'renewal.decision_recorded',
+        correlationId,
+        targetType: 'subscription',
+        targetId: id,
+        metadata: {
+          connectionId,
+          version: after.version,
+          decision: after.decision,
+          targetLicenses: after.target_licenses,
+          previousDecision: before?.decision ?? null,
+          hasNote: note !== null,
+        },
+      });
+      return toDecisionView(after);
+    });
+  }
+
   priceBook(tenant: TrustedTenantContext) {
     return withTenantTransaction(this.pool, tenant, async (_db, client) => {
       const { rows } = await client.query<PriceRow & { org_currency: string }>(
@@ -302,6 +411,131 @@ const SUBSCRIPTIONS_QUERY = `
   ) pr ON true
   WHERE s.sync_run_id = $1
   ORDER BY s.sku_part_number, s.subscription_id`;
+
+/** OPT-006's windows, so the pipeline and the rule agree on what's close. */
+const DECIDE_SOON_DAYS = RENEWAL_NOTICE_DAYS;
+const UPCOMING_DAYS = RENEWAL_HORIZON_DAYS;
+
+/**
+ * Billed subscriptions in each connection's last complete sync. Trials and ended subscriptions renew
+ * nothing. $1 is the organization, $2 its currency for today's price.
+ */
+const RENEWALS_QUERY = `
+  SELECT s.connection_id, s.subscription_id, s.commerce_subscription_id, s.sku_id,
+         s.sku_part_number, s.status, s.total_licenses, ts.consumed_units AS assigned,
+         t.commitment, e.renews::text AS renews, (e.renews - current_date) AS days_to_renew,
+         (e.renews - COALESCE(t.notice_days, 0))::text AS decide_by,
+         (e.renews - COALESCE(t.notice_days, 0)) - current_date AS days_to_decide,
+         pr.unit_price_monthly::text AS unit_price,
+         (pr.unit_price_monthly * s.total_licenses)::text AS monthly_cost,
+         d.decision, d.target_licenses, d.note, d.version, d.updated_at
+  FROM provider_connections c
+  JOIN commercial_subscriptions s ON s.sync_run_id = c.current_sync_run_id
+  LEFT JOIN tenant_skus ts ON ts.sync_run_id = s.sync_run_id AND ts.sku_id = s.sku_id
+  LEFT JOIN subscription_terms t
+    ON t.connection_id = s.connection_id AND t.subscription_id = s.subscription_id
+  CROSS JOIN LATERAL (
+    SELECT COALESCE(t.term_end, (s.next_lifecycle_at AT TIME ZONE 'UTC')::date) AS renews
+  ) e
+  LEFT JOIN LATERAL (
+    SELECT unit_price_monthly FROM price_book_entries pb
+    WHERE pb.organization_id = s.organization_id AND pb.sku_id = s.sku_id
+      AND pb.currency = $2 AND pb.effective_from <= current_date
+    ORDER BY pb.effective_from DESC LIMIT 1
+  ) pr ON true
+  LEFT JOIN renewal_decisions d
+    ON d.connection_id = s.connection_id AND d.subscription_id = s.subscription_id
+  WHERE c.organization_id = $1 AND NOT s.is_trial AND s.status IN ('Enabled', 'Warning')
+  ORDER BY days_to_decide NULLS LAST, s.sku_part_number, s.subscription_id`;
+
+type RenewalDecision = 'RENEW' | 'REDUCE' | 'CANCEL';
+
+export interface RenewalDecisionInput {
+  decision: RenewalDecision;
+  targetLicenses: number | null;
+  note?: string | undefined;
+  version: number | null;
+}
+
+interface DecisionRow {
+  decision: RenewalDecision;
+  target_licenses: number | null;
+  note: string | null;
+  version: number;
+  updated_at: Date;
+}
+
+interface RenewalRow {
+  connection_id: string;
+  subscription_id: string;
+  commerce_subscription_id: string | null;
+  sku_id: string;
+  sku_part_number: string;
+  status: string;
+  total_licenses: number;
+  assigned: number | null;
+  commitment: Commitment | null;
+  renews: string | null;
+  days_to_renew: number | null;
+  decide_by: string | null;
+  days_to_decide: number | null;
+  unit_price: string | null;
+  monthly_cost: string | null;
+  decision: RenewalDecision | null;
+  target_licenses: number | null;
+  note: string | null;
+  version: number | null;
+  updated_at: Date | null;
+}
+
+function toDecisionView(row: DecisionRow) {
+  return {
+    decision: row.decision,
+    targetLicenses: row.target_licenses,
+    note: row.note,
+    version: row.version,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** Where a renewal stands, from its notice deadline and renewal date. */
+export function renewalStage(daysToDecide: number | null, daysToRenew: number | null) {
+  if (daysToDecide === null || daysToRenew === null) return 'NO_DATE' as const;
+  if (daysToDecide < 0) return 'NOTICE_PASSED' as const;
+  if (daysToDecide <= DECIDE_SOON_DAYS) return 'DECIDE_SOON' as const;
+  if (daysToRenew <= UPCOMING_DAYS) return 'UPCOMING' as const;
+  return 'LATER' as const;
+}
+
+function toRenewalView(row: RenewalRow) {
+  return {
+    connectionId: row.connection_id,
+    subscriptionId: row.subscription_id,
+    commerceSubscriptionId: row.commerce_subscription_id,
+    skuId: row.sku_id,
+    skuPartNumber: row.sku_part_number,
+    status: row.status,
+    totalLicenses: row.total_licenses,
+    assignedLicenses: row.assigned,
+    commitment: row.commitment,
+    renewsOn: row.renews,
+    decideBy: row.decide_by,
+    daysToDecide: row.days_to_decide,
+    stage: renewalStage(row.days_to_decide, row.days_to_renew),
+    unitPriceMonthly: row.unit_price,
+    monthlyCost: row.monthly_cost,
+    decision:
+      row.decision && row.version !== null && row.updated_at
+        ? toDecisionView({
+            decision: row.decision,
+            target_licenses: row.target_licenses,
+            note: row.note,
+            version: row.version,
+            updated_at: row.updated_at,
+          })
+        : null,
+  };
+}
 
 interface TermsRow {
   commitment: Commitment;

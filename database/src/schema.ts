@@ -357,6 +357,11 @@ export const tenantSkus = pgTable('tenant_skus', {
   suspendedUnits: integer('suspended_units').notNull(),
   lockedOutUnits: integer('locked_out_units').notNull(),
   consumedUnits: integer('consumed_units').notNull(),
+  // The product's features (ADR-021). Empty for snapshots synced before slice 5.
+  servicePlans: jsonb('service_plans')
+    .notNull()
+    .default(sql`'[]'`)
+    .$type<{ id: string; name: string; appliesTo: string; provisioningStatus: string }[]>(),
 });
 
 export type Level = 'LOW' | 'MEDIUM' | 'HIGH';
@@ -382,6 +387,10 @@ export const optimizationRuns = pgTable('optimization_runs', {
   ruleVersions: jsonb('rule_versions').notNull().$type<Record<string, number>>(),
   recommendationCount: integer('recommendation_count').notNull(),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
+  // Sign-off (ADR-021, D16): who, when, and the totals as signed.
+  signedOffByUserId: uuid('signed_off_by_user_id'),
+  signedOffAt: timestamptz('signed_off_at'),
+  signOffTotals: jsonb('sign_off_totals'),
 });
 
 export const recommendations = pgTable('recommendations', {
@@ -390,9 +399,10 @@ export const recommendations = pgTable('recommendations', {
   optimizationRunId: uuid('optimization_run_id').notNull(),
   ruleCode: text('rule_code').notNull(),
   ruleVersion: integer('rule_version').notNull(),
-  targetType: text('target_type').notNull().$type<'USER' | 'SKU' | 'CONNECTION'>(),
+  targetType: text('target_type').notNull().$type<'USER' | 'SKU' | 'SUBSCRIPTION' | 'CONNECTION'>(),
   providerUserObjectId: uuid('provider_user_object_id'),
   skuId: uuid('sku_id'),
+  subscriptionId: uuid('subscription_id'),
   seats: integer('seats').notNull(),
   confidence: text('confidence').notNull().$type<Level>(),
   risk: text('risk').notNull().$type<Level>(),
@@ -434,4 +444,20 @@ export const recommendationStatusEvents = pgTable('recommendation_status_events'
   note: text('note'),
   changedByUserId: uuid('changed_by_user_id'),
   changedAt: timestamptz('changed_at').notNull().defaultNow(),
+});
+
+export type RenewalDecision = 'RENEW' | 'REDUCE' | 'CANCEL';
+
+/** What the organization plans at renewal (ADR-021, D14). A record for people: Unyzo doesn't act. */
+export const renewalDecisions = pgTable('renewal_decisions', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  subscriptionId: uuid('subscription_id').notNull(),
+  decision: text('decision').notNull().$type<RenewalDecision>(),
+  targetLicenses: integer('target_licenses'),
+  note: text('note'),
+  version: integer('version').notNull().default(1),
+  updatedByUserId: uuid('updated_by_user_id'),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
 });

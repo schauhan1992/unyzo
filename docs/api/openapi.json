@@ -2018,6 +2018,210 @@
         }
       }
     },
+    "/v1/connections/{connectionId}/subscriptions/{subscriptionId}/renewal-decision": {
+      "put": {
+        "operationId": "setRenewalDecision",
+        "summary": "Record what the organization plans to do at renewal. Changes nothing in Microsoft 365. Audited",
+        "description": "Requires `renewal.manage` in the organization named by `x-organization-id`.",
+        "tags": [
+          "Commercial"
+        ],
+        "parameters": [
+          {
+            "name": "connectionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "subscriptionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+            }
+          },
+          {
+            "name": "x-organization-id",
+            "in": "header",
+            "required": true,
+            "description": "The organization to act in. Membership is verified on every request.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "RENEW",
+                      "REDUCE",
+                      "CANCEL"
+                    ]
+                  },
+                  "targetLicenses": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000000
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "note": {
+                    "type": "string",
+                    "maxLength": 1000
+                  },
+                  "version": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "decision",
+                  "targetLicenses",
+                  "version"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "decision": {
+                      "type": "string",
+                      "enum": [
+                        "RENEW",
+                        "REDUCE",
+                        "CANCEL"
+                      ]
+                    },
+                    "targetLicenses": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "note": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    }
+                  },
+                  "required": [
+                    "decision",
+                    "targetLicenses",
+                    "note",
+                    "version",
+                    "updatedAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_FAILED; ORGANIZATION_REQUIRED: x-organization-id is missing or malformed; VALIDATION_FAILED: a reduction without a number of licenses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ORGANIZATION_ACCESS_DENIED or PERMISSION_DENIED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such subscription in the last complete sync",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "VERSION_CONFLICT: someone else changed the decision first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/connections/{connectionId}/subscriptions/{subscriptionId}/terms": {
       "put": {
         "operationId": "setSubscriptionTerms",
@@ -4158,6 +4362,94 @@
                               "unpricedLicenses"
                             ],
                             "additionalProperties": false
+                          },
+                          "undecidedCount": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "signOff": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "signedOffAt": {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                                  },
+                                  "signedOffBy": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "userId": {
+                                            "type": "string",
+                                            "format": "uuid",
+                                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                          },
+                                          "displayName": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "userId",
+                                          "displayName"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "potentialMonthly": {
+                                    "type": "string",
+                                    "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                                  },
+                                  "realizableNowMonthly": {
+                                    "type": "string",
+                                    "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                                  },
+                                  "realizableAtRenewalMonthly": {
+                                    "type": "string",
+                                    "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                                  },
+                                  "approved": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "rejected": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "applied": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991
+                                  }
+                                },
+                                "required": [
+                                  "signedOffAt",
+                                  "signedOffBy",
+                                  "potentialMonthly",
+                                  "realizableNowMonthly",
+                                  "realizableAtRenewalMonthly",
+                                  "approved",
+                                  "rejected",
+                                  "applied"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           }
                         },
                         "required": [
@@ -4170,7 +4462,9 @@
                           "ruleVersions",
                           "recommendationCount",
                           "rules",
-                          "savings"
+                          "savings",
+                          "undecidedCount",
+                          "signOff"
                         ],
                         "additionalProperties": false
                       }
@@ -4400,6 +4694,94 @@
                         "unpricedLicenses"
                       ],
                       "additionalProperties": false
+                    },
+                    "undecidedCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "signOff": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "signedOffAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                            },
+                            "signedOffBy": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "userId": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    },
+                                    "displayName": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "userId",
+                                    "displayName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "potentialMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "realizableNowMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "realizableAtRenewalMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "approved": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "rejected": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "applied": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "signedOffAt",
+                            "signedOffBy",
+                            "potentialMonthly",
+                            "realizableNowMonthly",
+                            "realizableAtRenewalMonthly",
+                            "approved",
+                            "rejected",
+                            "applied"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -4412,7 +4794,9 @@
                     "ruleVersions",
                     "recommendationCount",
                     "rules",
-                    "savings"
+                    "savings",
+                    "undecidedCount",
+                    "signOff"
                   ],
                   "additionalProperties": false
                 }
@@ -4646,6 +5030,94 @@
                         "unpricedLicenses"
                       ],
                       "additionalProperties": false
+                    },
+                    "undecidedCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "signOff": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "signedOffAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                            },
+                            "signedOffBy": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "userId": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    },
+                                    "displayName": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "userId",
+                                    "displayName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "potentialMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "realizableNowMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "realizableAtRenewalMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "approved": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "rejected": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "applied": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "signedOffAt",
+                            "signedOffBy",
+                            "potentialMonthly",
+                            "realizableNowMonthly",
+                            "realizableAtRenewalMonthly",
+                            "approved",
+                            "rejected",
+                            "applied"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -4658,9 +5130,95 @@
                     "ruleVersions",
                     "recommendationCount",
                     "rules",
-                    "savings"
+                    "savings",
+                    "undecidedCount",
+                    "signOff"
                   ],
                   "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_FAILED; ORGANIZATION_REQUIRED: x-organization-id is missing or malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ORGANIZATION_ACCESS_DENIED or PERMISSION_DENIED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such assessment in this organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/optimization-runs/{runId}/exports/recommendations": {
+      "get": {
+        "operationId": "exportRecommendations",
+        "summary": "An assessment’s recommendations as a CSV file, with their evidence and status. Audited",
+        "description": "Requires `optimization.read` in the organization named by `x-organization-id`.",
+        "tags": [
+          "Optimization"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "x-organization-id",
+            "in": "header",
+            "required": true,
+            "description": "The organization to act in. Membership is verified on every request.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A file download",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -4822,6 +5380,7 @@
                             "enum": [
                               "USER",
                               "SKU",
+                              "SUBSCRIPTION",
                               "CONNECTION"
                             ]
                           },
@@ -4879,6 +5438,18 @@
                                   "skuPartNumber"
                                 ],
                                 "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "subscriptionId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
                               },
                               {
                                 "type": "null"
@@ -5027,7 +5598,10 @@
                                 "CHECK_MAILBOX_AND_LEGAL_HOLD",
                                 "INHERITED_FROM_GROUP",
                                 "KEEP_GROUP_ASSIGNMENT",
-                                "INSUFFICIENT_EVIDENCE"
+                                "INSUFFICIENT_EVIDENCE",
+                                "CHECK_PREMIUM_FEATURES",
+                                "DECIDE_BY_NOTICE_DEADLINE",
+                                "CHECK_COTERMINATION_AND_PRICING"
                               ]
                             }
                           },
@@ -5047,6 +5621,7 @@
                           "targetType",
                           "user",
                           "sku",
+                          "subscriptionId",
                           "seats",
                           "confidence",
                           "risk",
@@ -5121,6 +5696,342 @@
           },
           "404": {
             "description": "No such assessment in this organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/optimization-runs/{runId}/sign-off": {
+      "post": {
+        "operationId": "signOffOptimizationRun",
+        "summary": "Sign an assessment off once every recommendation is decided. Locks its decisions (D16). Audited",
+        "description": "Requires `license.action.approve` in the organization named by `x-organization-id`.",
+        "tags": [
+          "Optimization"
+        ],
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "x-organization-id",
+            "in": "header",
+            "required": true,
+            "description": "The organization to act in. Membership is verified on every request.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "connectionId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "sourceSnapshotId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "createdAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                    },
+                    "inactiveDays": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "activity": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reportDate": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "reportDate"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "ruleVersions": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "recommendationCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "rules": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ruleCode": {
+                            "type": "string",
+                            "pattern": "^OPT-\\d{3}$"
+                          },
+                          "count": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "seats": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "ruleCode",
+                          "count",
+                          "seats"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "savings": {
+                      "type": "object",
+                      "properties": {
+                        "currency": {
+                          "type": "string",
+                          "pattern": "^[A-Z]{3}$"
+                        },
+                        "potentialMonthly": {
+                          "type": "string",
+                          "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                        },
+                        "realizableNowMonthly": {
+                          "type": "string",
+                          "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                        },
+                        "realizableAtRenewalMonthly": {
+                          "type": "string",
+                          "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                        },
+                        "unknownTermsCount": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "unpricedLicenses": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "currency",
+                        "potentialMonthly",
+                        "realizableNowMonthly",
+                        "realizableAtRenewalMonthly",
+                        "unknownTermsCount",
+                        "unpricedLicenses"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "undecidedCount": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "signOff": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "signedOffAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                            },
+                            "signedOffBy": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "userId": {
+                                      "type": "string",
+                                      "format": "uuid",
+                                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                    },
+                                    "displayName": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "userId",
+                                    "displayName"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "potentialMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "realizableNowMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "realizableAtRenewalMonthly": {
+                              "type": "string",
+                              "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                            },
+                            "approved": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "rejected": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "applied": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "signedOffAt",
+                            "signedOffBy",
+                            "potentialMonthly",
+                            "realizableNowMonthly",
+                            "realizableAtRenewalMonthly",
+                            "approved",
+                            "rejected",
+                            "applied"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "connectionId",
+                    "sourceSnapshotId",
+                    "createdAt",
+                    "inactiveDays",
+                    "activity",
+                    "ruleVersions",
+                    "recommendationCount",
+                    "rules",
+                    "savings",
+                    "undecidedCount",
+                    "signOff"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_FAILED; ORGANIZATION_REQUIRED: x-organization-id is missing or malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ORGANIZATION_ACCESS_DENIED or PERMISSION_DENIED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such assessment in this organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "NOT_READY: some recommendations are still New or In review; SIGNED_OFF: already signed off",
             "content": {
               "application/json": {
                 "schema": {
@@ -6592,6 +7503,7 @@
                       "enum": [
                         "USER",
                         "SKU",
+                        "SUBSCRIPTION",
                         "CONNECTION"
                       ]
                     },
@@ -6649,6 +7561,18 @@
                             "skuPartNumber"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "subscriptionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
                         },
                         {
                           "type": "null"
@@ -6797,7 +7721,10 @@
                           "CHECK_MAILBOX_AND_LEGAL_HOLD",
                           "INHERITED_FROM_GROUP",
                           "KEEP_GROUP_ASSIGNMENT",
-                          "INSUFFICIENT_EVIDENCE"
+                          "INSUFFICIENT_EVIDENCE",
+                          "CHECK_PREMIUM_FEATURES",
+                          "DECIDE_BY_NOTICE_DEADLINE",
+                          "CHECK_COTERMINATION_AND_PRICING"
                         ]
                       }
                     },
@@ -6817,6 +7744,7 @@
                     "targetType",
                     "user",
                     "sku",
+                    "subscriptionId",
                     "seats",
                     "confidence",
                     "risk",
@@ -6996,6 +7924,7 @@
                       "enum": [
                         "USER",
                         "SKU",
+                        "SUBSCRIPTION",
                         "CONNECTION"
                       ]
                     },
@@ -7053,6 +7982,18 @@
                             "skuPartNumber"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "subscriptionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
                         },
                         {
                           "type": "null"
@@ -7201,7 +8142,10 @@
                           "CHECK_MAILBOX_AND_LEGAL_HOLD",
                           "INHERITED_FROM_GROUP",
                           "KEEP_GROUP_ASSIGNMENT",
-                          "INSUFFICIENT_EVIDENCE"
+                          "INSUFFICIENT_EVIDENCE",
+                          "CHECK_PREMIUM_FEATURES",
+                          "DECIDE_BY_NOTICE_DEADLINE",
+                          "CHECK_COTERMINATION_AND_PRICING"
                         ]
                       }
                     },
@@ -7221,6 +8165,7 @@
                     "targetType",
                     "user",
                     "sku",
+                    "subscriptionId",
                     "seats",
                     "confidence",
                     "risk",
@@ -7400,6 +8345,7 @@
                       "enum": [
                         "USER",
                         "SKU",
+                        "SUBSCRIPTION",
                         "CONNECTION"
                       ]
                     },
@@ -7457,6 +8403,18 @@
                             "skuPartNumber"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "subscriptionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
                         },
                         {
                           "type": "null"
@@ -7605,7 +8563,10 @@
                           "CHECK_MAILBOX_AND_LEGAL_HOLD",
                           "INHERITED_FROM_GROUP",
                           "KEEP_GROUP_ASSIGNMENT",
-                          "INSUFFICIENT_EVIDENCE"
+                          "INSUFFICIENT_EVIDENCE",
+                          "CHECK_PREMIUM_FEATURES",
+                          "DECIDE_BY_NOTICE_DEADLINE",
+                          "CHECK_COTERMINATION_AND_PRICING"
                         ]
                       }
                     },
@@ -7625,6 +8586,7 @@
                     "targetType",
                     "user",
                     "sku",
+                    "subscriptionId",
                     "seats",
                     "confidence",
                     "risk",
@@ -7804,6 +8766,7 @@
                       "enum": [
                         "USER",
                         "SKU",
+                        "SUBSCRIPTION",
                         "CONNECTION"
                       ]
                     },
@@ -7861,6 +8824,18 @@
                             "skuPartNumber"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "subscriptionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
                         },
                         {
                           "type": "null"
@@ -8009,7 +8984,10 @@
                           "CHECK_MAILBOX_AND_LEGAL_HOLD",
                           "INHERITED_FROM_GROUP",
                           "KEEP_GROUP_ASSIGNMENT",
-                          "INSUFFICIENT_EVIDENCE"
+                          "INSUFFICIENT_EVIDENCE",
+                          "CHECK_PREMIUM_FEATURES",
+                          "DECIDE_BY_NOTICE_DEADLINE",
+                          "CHECK_COTERMINATION_AND_PRICING"
                         ]
                       }
                     },
@@ -8029,6 +9007,7 @@
                     "targetType",
                     "user",
                     "sku",
+                    "subscriptionId",
                     "seats",
                     "confidence",
                     "risk",
@@ -8208,6 +9187,7 @@
                       "enum": [
                         "USER",
                         "SKU",
+                        "SUBSCRIPTION",
                         "CONNECTION"
                       ]
                     },
@@ -8265,6 +9245,18 @@
                             "skuPartNumber"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "subscriptionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
                         },
                         {
                           "type": "null"
@@ -8413,7 +9405,10 @@
                           "CHECK_MAILBOX_AND_LEGAL_HOLD",
                           "INHERITED_FROM_GROUP",
                           "KEEP_GROUP_ASSIGNMENT",
-                          "INSUFFICIENT_EVIDENCE"
+                          "INSUFFICIENT_EVIDENCE",
+                          "CHECK_PREMIUM_FEATURES",
+                          "DECIDE_BY_NOTICE_DEADLINE",
+                          "CHECK_COTERMINATION_AND_PRICING"
                         ]
                       }
                     },
@@ -8433,6 +9428,7 @@
                     "targetType",
                     "user",
                     "sku",
+                    "subscriptionId",
                     "seats",
                     "confidence",
                     "risk",
@@ -8497,6 +9493,297 @@
           },
           "409": {
             "description": "VERSION_CONFLICT: someone else changed it first; INVALID_TRANSITION: not from its status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/renewals": {
+      "get": {
+        "operationId": "listRenewals",
+        "summary": "Every billed subscription across the organization’s connections, soonest notice deadline first (ADR-021)",
+        "description": "Requires `contract.read` in the organization named by `x-organization-id`.",
+        "tags": [
+          "Commercial"
+        ],
+        "parameters": [
+          {
+            "name": "x-organization-id",
+            "in": "header",
+            "required": true,
+            "description": "The organization to act in. Membership is verified on every request.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[A-Z]{3}$"
+                    },
+                    "today": {
+                      "type": "string",
+                      "format": "date",
+                      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "connectionId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "subscriptionId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                          },
+                          "commerceSubscriptionId": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "skuId": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+                          },
+                          "skuPartNumber": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "totalLicenses": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "assignedLicenses": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "commitment": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "MONTHLY",
+                                  "ANNUAL",
+                                  "TRIENNIAL"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "renewsOn": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "decideBy": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "date",
+                                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "daysToDecide": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "stage": {
+                            "type": "string",
+                            "enum": [
+                              "NOTICE_PASSED",
+                              "DECIDE_SOON",
+                              "UPCOMING",
+                              "LATER",
+                              "NO_DATE"
+                            ]
+                          },
+                          "unitPriceMonthly": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "monthlyCost": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "pattern": "^\\d{1,16}(\\.\\d{1,4})?$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "decision": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "decision": {
+                                    "type": "string",
+                                    "enum": [
+                                      "RENEW",
+                                      "REDUCE",
+                                      "CANCEL"
+                                    ]
+                                  },
+                                  "targetLicenses": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "note": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "version": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "updatedAt": {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                                  }
+                                },
+                                "required": [
+                                  "decision",
+                                  "targetLicenses",
+                                  "note",
+                                  "version",
+                                  "updatedAt"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "connectionId",
+                          "subscriptionId",
+                          "commerceSubscriptionId",
+                          "skuId",
+                          "skuPartNumber",
+                          "status",
+                          "totalLicenses",
+                          "assignedLicenses",
+                          "commitment",
+                          "renewsOn",
+                          "decideBy",
+                          "daysToDecide",
+                          "stage",
+                          "unitPriceMonthly",
+                          "monthlyCost",
+                          "decision"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "currency",
+                    "today",
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "ORGANIZATION_REQUIRED: x-organization-id is missing or malformed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in is required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ORGANIZATION_ACCESS_DENIED or PERMISSION_DENIED",
             "content": {
               "application/json": {
                 "schema": {

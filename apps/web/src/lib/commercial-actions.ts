@@ -70,3 +70,38 @@ export async function removePrice(form: FormData): Promise<void> {
   });
   done(result.status, result.body, 'price-removed');
 }
+
+const RENEWAL_CHOICES = new Set(['RENEW', 'REDUCE', 'CANCEL']);
+
+/**
+ * Records what the organization plans at renewal (D14), from the version shown. A record for people:
+ * nothing changes Microsoft 365. Returns to the Renewals page.
+ */
+export async function saveRenewalDecision(form: FormData): Promise<void> {
+  const session = await loadSession();
+  if (session.kind === 'unauthenticated') redirect('/sign-in');
+  const organizationId = session.kind === 'ok' ? session.data.organizationId : null;
+  const decision = text(form, 'decision');
+  if (!organizationId || !RENEWAL_CHOICES.has(decision)) redirect('/renewals?error=failed');
+  const version = text(form, 'version');
+  const keep = text(form, 'targetLicenses');
+  const note = text(form, 'note');
+  const result = await apiSend(
+    `/v1/connections/${encodeURIComponent(text(form, 'connectionId'))}/subscriptions/${encodeURIComponent(text(form, 'subscriptionId'))}/renewal-decision`,
+    {
+      method: 'PUT',
+      organizationId,
+      body: {
+        decision,
+        targetLicenses: decision === 'REDUCE' && /^\d{1,7}$/.test(keep) ? Number(keep) : null,
+        ...(note ? { note } : {}),
+        version: version ? Number.parseInt(version, 10) : null,
+      },
+    },
+  );
+  redirect(
+    result.status === 200
+      ? '/renewals?result=decision-saved'
+      : `/renewals?error=${errorCodeOf(result.body) ?? 'failed'}`,
+  );
+}

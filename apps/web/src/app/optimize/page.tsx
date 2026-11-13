@@ -12,57 +12,14 @@ import {
   type OptimizationRun,
   type Recommendation,
 } from '@/lib/api';
-import { formatDay, formatMoney } from '@/lib/format';
-import { reviewRecommendation, savePolicy, startAssessment } from '@/lib/optimization-actions';
-
-/** What each rule looks for, in plain words (PRD section 7). */
-const RULES: Record<string, { title: string; about: string }> = {
-  'OPT-001': {
-    title: 'Paid seats nobody holds',
-    about: 'Licenses bought but not assigned. Reassign them before buying more.',
-  },
-  'OPT-002': {
-    title: 'Inactive users',
-    about:
-      'Enabled users with licenses and no Microsoft 365 activity for the set number of days, according to the usage report.',
-  },
-  'OPT-003': {
-    title: 'Disabled accounts still licensed',
-    about: 'Accounts that can’t sign in but still hold licenses.',
-  },
-  'OPT-004': {
-    title: 'Licensed directly and through a group',
-    about:
-      'The same license given twice. Microsoft counts one, so no seat is freed: the direct copy is just redundant.',
-  },
-  'OPT-008': {
-    title: 'Not enough evidence',
-    about: 'Where activity data is missing, Unyzo says so instead of guessing.',
-  },
-};
-
-/** Each blocking reason, as something a person can act on. */
-const BLOCKING: Record<string, string> = {
-  SEAT_REDUCTION_DEPENDS_ON_TERMS:
-    'Paying for fewer seats depends on the subscription’s terms. Annual and three-year terms usually can’t be reduced before they end.',
-  CHECK_LEAVE_RETENTION_SECURITY:
-    'Check for leave, retention or security needs first: usage reports can’t see them.',
-  CHECK_MAILBOX_AND_LEGAL_HOLD:
-    'Check the mailbox and any legal hold first: removing the license can lose data.',
-  INHERITED_FROM_GROUP:
-    'At least one license comes from a group, and can only be removed by changing the group.',
-  KEEP_GROUP_ASSIGNMENT: 'Remove only the direct copy. The group keeps the user licensed.',
-  INSUFFICIENT_EVIDENCE: 'No recommendation can be made from this without activity data.',
-};
-
-const REASONS: Record<string, string> = {
-  PERMISSION_MISSING: 'Unyzo doesn’t have the Reports.Read.All permission yet.',
-  CONCEALED: 'Your tenant hides user names in usage reports.',
-  UNAVAILABLE: 'Microsoft didn’t provide the usage report in the last sync.',
-  NOT_READ: 'The last sync was before Unyzo read activity. Sync again.',
-  STALE_REPORT: 'The usage report is more than a week old.',
-  NOT_IN_REPORT: 'These licensed users weren’t in the usage report.',
-};
+import { formatMoney } from '@/lib/format';
+import {
+  reviewRecommendation,
+  savePolicy,
+  signOffAssessment,
+  startAssessment,
+} from '@/lib/optimization-actions';
+import { BLOCKING, REASONS, RULES, savingsText, STATUS, targetName } from '@/lib/rules';
 
 const ERRORS: Record<string, string> = {
   NO_DATA: 'There is nothing to assess yet: wait for a sync to complete.',
@@ -70,44 +27,25 @@ const ERRORS: Record<string, string> = {
   PERMISSION_DENIED: 'Your role can’t do that.',
   INVALID_TRANSITION: 'That step doesn’t apply any more: someone may have moved it on already.',
   NOTE_REQUIRED: 'Say why when rejecting a recommendation.',
-};
-
-const STATUS: Record<Recommendation['status'], string> = {
-  NEW: 'New',
-  REVIEW: 'In review',
-  APPROVED: 'Approved',
-  REJECTED: 'Rejected',
-  APPLIED: 'Done',
+  NOT_READY: 'Decide every recommendation before signing the assessment off.',
+  SIGNED_OFF:
+    'This assessment is signed off, so its decisions are locked. Run a new one to change them.',
+  export: 'The file couldn’t be downloaded. Try again shortly.',
 };
 
 interface Reviewer {
   canPropose: boolean;
   canApprove: boolean;
+  /** Signed off: decisions are locked, and only approved items can be marked done (D16). */
+  locked: boolean;
   /** Where the page is, so a review step returns to it. */
   place: { run: string; rule: string; cursor?: string | undefined };
 }
 
 /** What can be saved, and when, in words that don't overstate it (ADR-020, DON'T 06). */
-function SavingsLine({ recommendation: r }: { recommendation: Recommendation }) {
-  if (r.billingRealization === null) return null;
-  if (r.billingRealization === 'NONE') return <p>No saving: no license is freed.</p>;
-  const unpriced =
-    r.unpricedLicenses > 0
-      ? ` ${r.unpricedLicenses} ${r.unpricedLicenses === 1 ? 'license has' : 'licenses have'} no price in the price book.`
-      : '';
-  if (r.potentialMonthly === null) return <p>Estimated saving unknown.{unpriced}</p>;
-  const when =
-    r.billingRealization === 'NOW'
-      ? 'from the next bill (monthly terms)'
-      : r.billingRealization === 'AT_RENEWAL' && r.realizationDate
-        ? `only from ${formatDay(r.realizationDate)}, when the committed term ends`
-        : 'once the subscription’s terms are entered on the Subscriptions page';
-  return (
-    <p>
-      Estimated saving <strong>{formatMoney(r.potentialMonthly, r.currency)} a month</strong>,{' '}
-      {when}.{unpriced}
-    </p>
-  );
+function SavingsLine({ recommendation }: { recommendation: Recommendation }) {
+  const text = savingsText(recommendation);
+  return text ? <p>{text}</p> : null;
 }
 
 /** The review steps this person may take from the current status. Nothing changes Microsoft 365. */
@@ -118,7 +56,7 @@ function ReviewControls({
   recommendation: Recommendation;
   reviewer: Reviewer;
 }) {
-  const open = r.status === 'NEW' || r.status === 'REVIEW';
+  const open = !reviewer.locked && (r.status === 'NEW' || r.status === 'REVIEW');
   const steps = [
     { action: 'review', label: 'Start review', allowed: reviewer.canPropose && r.status === 'NEW' },
     { action: 'approve', label: 'Approve', allowed: reviewer.canApprove && open },
@@ -131,7 +69,10 @@ function ReviewControls({
     {
       action: 'reopen',
       label: 'Reopen',
-      allowed: reviewer.canPropose && (r.status === 'APPROVED' || r.status === 'REJECTED'),
+      allowed:
+        reviewer.canPropose &&
+        !reviewer.locked &&
+        (r.status === 'APPROVED' || r.status === 'REJECTED'),
     },
   ].filter((s) => s.allowed);
   if (steps.length === 0) return null;
@@ -168,8 +109,7 @@ function RecommendationItem({
   recommendation: Recommendation;
   reviewer: Reviewer;
 }) {
-  const name =
-    r.user?.displayName ?? r.user?.userPrincipalName ?? r.sku?.skuPartNumber ?? 'Your tenant';
+  const name = targetName(r);
   const reason =
     r.ruleCode === 'OPT-008' ? r.evidence.find((e) => e.label === 'Reason') : undefined;
   return (
@@ -278,6 +218,12 @@ export default async function OptimizePage({
           The recommendation’s status is updated. Nothing changed in Microsoft 365.
         </Notice>
       ) : null}
+      {single(params.result) === 'signed-off' ? (
+        <Notice title="Signed off">
+          The assessment is signed off and its decisions are locked. Nothing changed in Microsoft
+          365.
+        </Notice>
+      ) : null}
       {single(params.result) === 'policy-saved' ? (
         <Notice title="Saved">The new threshold applies to the next assessment.</Notice>
       ) : null}
@@ -381,6 +327,45 @@ export default async function OptimizePage({
                   </p>
                 </section>
               )}
+              <section className="panel">
+                <h2>Report and sign-off</h2>
+                <p>
+                  <Link href={`/optimize/${run.id}/report`}>Open the assessment report</Link> to
+                  print or save it as a PDF, or{' '}
+                  <a href={`/optimize/${run.id}/export`}>download the recommendations as CSV</a>.
+                </p>
+                {run.signOff ? (
+                  <p>
+                    <strong>Signed off</strong>
+                    {run.signOff.signedOffBy?.displayName
+                      ? ` by ${run.signOff.signedOffBy.displayName}`
+                      : ''}{' '}
+                    on {formatDate(run.signOff.signedOffAt)}: {run.signOff.approved} approved,{' '}
+                    {run.signOff.rejected} rejected, {run.signOff.applied} done. Its decisions are
+                    locked; approved items can still be marked done.
+                  </p>
+                ) : run.undecidedCount > 0 ? (
+                  <p>
+                    {run.undecidedCount}{' '}
+                    {run.undecidedCount === 1 ? 'recommendation is' : 'recommendations are'} still
+                    New or In review. Decide each one before the assessment can be signed off.
+                  </p>
+                ) : permissions.includes('license.action.approve') ? (
+                  <form action={signOffAssessment}>
+                    <input type="hidden" name="run" value={run.id} />
+                    <p>
+                      Every recommendation is decided. Signing off records you, the date and these
+                      totals, and locks the decisions.
+                    </p>
+                    <button type="submit">Sign off this assessment</button>
+                  </form>
+                ) : (
+                  <p>
+                    Every recommendation is decided. Someone who can approve recommendations can
+                    sign it off.
+                  </p>
+                )}
+              </section>
               {run.rules.length === 0 ? (
                 <Notice title="Nothing found">No rule found anything in this assessment.</Notice>
               ) : (
@@ -414,6 +399,7 @@ export default async function OptimizePage({
                           reviewer={{
                             canPropose: permissions.includes('license.action.propose'),
                             canApprove: permissions.includes('license.action.approve'),
+                            locked: run.signOff !== null,
                             place: { run: run.id, rule, cursor },
                           }}
                         />

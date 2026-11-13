@@ -13,11 +13,37 @@ const {
   listPriceBook,
   addPriceBookEntry,
   removePriceBookEntry,
+  listRenewals,
+  setRenewalDecision,
 } = routes;
 
 @Controller()
 export class CommercialController {
   constructor(@Inject(CommercialService) private readonly commercial: CommercialService) {}
+
+  @Contract(listRenewals)
+  renewals(@CurrentTenant() tenant: TrustedTenantContext) {
+    return this.commercial.renewals(tenant);
+  }
+
+  @Contract(setRenewalDecision)
+  setDecision(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('connectionId', new ZodPipe(setRenewalDecision.params.connectionId))
+    connectionId: string,
+    @Param('subscriptionId', new ZodPipe(setRenewalDecision.params.subscriptionId))
+    subscriptionId: string,
+    @Body(new ZodPipe(setRenewalDecision.body)) body: z.output<typeof setRenewalDecision.body>,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.commercial.setRenewalDecision(
+      tenant,
+      connectionId,
+      subscriptionId,
+      body,
+      correlationId,
+    );
+  }
 
   @Contract(listSubscriptions)
   subscriptions(

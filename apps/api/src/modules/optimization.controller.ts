@@ -1,8 +1,10 @@
-import { Body, Controller, Inject, Param, Query } from '@nestjs/common';
+import { Body, Controller, Inject, Logger, Param, Query, Res } from '@nestjs/common';
 import { routes } from '@unyzo/contracts';
+import type { Response } from 'express';
 import type { TrustedTenantContext } from '@unyzo/tenancy';
 import type { z } from 'zod';
 import { Contract } from '../http/contract.js';
+import { streamExport } from '../http/csv-response.js';
 import { CorrelationId, CurrentTenant } from '../http/request.js';
 import { ZodPipe } from '../http/zod.pipe.js';
 import { OptimizationService, type ReviewAction } from './optimization.service.js';
@@ -19,6 +21,8 @@ const {
   rejectRecommendation,
   reopenRecommendation,
   markRecommendationApplied,
+  signOffOptimizationRun,
+  exportRecommendations,
 } = routes;
 
 type ReviewBody = z.output<typeof reviewRecommendation.body>;
@@ -27,6 +31,8 @@ const recommendationId = new ZodPipe(reviewRecommendation.params.recommendationI
 
 @Controller()
 export class OptimizationController {
+  private readonly logger = new Logger('Exports');
+
   constructor(@Inject(OptimizationService) private readonly optimization: OptimizationService) {}
 
   @Contract(startOptimizationRun)
@@ -63,6 +69,33 @@ export class OptimizationController {
     query: z.output<typeof listRecommendations.query>,
   ) {
     return this.optimization.recommendations(tenant, runId, query);
+  }
+
+  @Contract(signOffOptimizationRun)
+  signOff(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('runId', new ZodPipe(signOffOptimizationRun.params.runId)) runId: string,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.optimization.signOff(tenant, runId, correlationId);
+  }
+
+  @Contract(exportRecommendations)
+  async exportFile(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('runId', new ZodPipe(exportRecommendations.params.runId)) runId: string,
+    @CorrelationId() correlationId: string,
+    @Res() response: Response,
+  ): Promise<void> {
+    await streamExport(
+      response,
+      (sink) => this.optimization.exportRecommendations(tenant, runId, correlationId, sink),
+      // The name only: the message could contain exported data.
+      (error) =>
+        this.logger.error(
+          `Export failed part-way error=${error instanceof Error ? error.name : 'Unknown'} correlationId=${correlationId}`,
+        ),
+    );
   }
 
   @Contract(getOptimizationPolicy)

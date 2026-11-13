@@ -8,6 +8,7 @@ import {
   USERS_FIRST_PAGE,
 } from '@unyzo/inventory';
 import { GraphClient } from '@unyzo/microsoft-graph';
+import { DOWNGRADE_PAIRS } from '@unyzo/optimization';
 import { withSystemTenantTransaction } from '@unyzo/tenancy';
 import pg from 'pg';
 import request from 'supertest';
@@ -2429,15 +2430,19 @@ interface Estimate {
   unpricedLicenses: number;
 }
 
+// OPT-006 reminders carry no amount, and whether one appears depends on today's date, so the
+// renewal tests check them instead.
 const estimates = async (setup: Setup, runId: string) =>
-  ((await allRecommendations(setup, runId)) as (Recommendation & Estimate)[]).map((r) => ({
-    name: brief(r)[1],
-    potential: r.potentialMonthly,
-    realizable: r.realizableMonthly,
-    realization: r.billingRealization,
-    date: r.realizationDate,
-    unpriced: r.unpricedLicenses,
-  }));
+  ((await allRecommendations(setup, runId)) as (Recommendation & Estimate)[])
+    .filter((r) => r.ruleCode !== 'OPT-006')
+    .map((r) => ({
+      name: brief(r)[1],
+      potential: r.potentialMonthly,
+      realizable: r.realizableMonthly,
+      realization: r.billingRealization,
+      date: r.realizationDate,
+      unpriced: r.unpricedLicenses,
+    }));
 
 const unknown = (name: string, potential: string) => ({
   name,
@@ -2502,6 +2507,15 @@ describe('savings estimates (ADR-020)', () => {
       // Held from a group too: removing the direct copy frees nothing.
       {
         name: 'Fay Both',
+        potential: null,
+        realizable: null,
+        realization: 'NONE',
+        date: null,
+        unpriced: 0,
+      },
+      // Two E3 subscriptions (OPT-007): a review, not a saving.
+      {
+        name: 'SPE_E3',
         potential: null,
         realizable: null,
         realization: 'NONE',
@@ -2735,5 +2749,508 @@ describe('the review workflow (ADR-020)', () => {
     await step(setup, 'not-a-uuid', 'review', { version: 1 }).expect(400);
     await step(setup, id, 'review', { version: 0 }).expect(400);
     await step(setup, id, 'review', { version: 4, note: 'x'.repeat(1001) }).expect(400);
+  });
+});
+
+// Phase 2 slice 5 (ADR-021): oversized plans, renewals, sign-off and the report export.
+
+/** Office 365 E5 to E3, from Microsoft's published service plans. E3 here is ENTERPRISEPACK. */
+const E5_TO_E3 = DOWNGRADE_PAIRS.find(
+  (pair) => pair.to.skuId === E3,
+) as (typeof DOWNGRADE_PAIRS)[0];
+const E5 = E5_TO_E3.from.skuId;
+const DEFENDER_P2 = '8e0c0a52-6a6c-4d40-8370-dd62790dcd70';
+const PHONE_SYSTEM = '4828c8ec-dc2e-4779-b502-87ac9ce28ab7';
+// A premium feature Microsoft adds later, which the catalog doesn't know: it still counts.
+const UNKNOWN_FEATURE = 'abababab-0000-4000-8000-000000000001';
+const PREMIUM_OFF = [DEFENDER_P2, PHONE_SYSTEM, UNKNOWN_FEATURE];
+
+/** The database's today, so dates are relative to it and the tests don't age. */
+async function databaseToday(): Promise<string> {
+  const { rows } = await fixtures.admin.query<{ today: string }>(
+    'SELECT current_date::text AS today',
+  );
+  return (rows[0] as { today: string }).today;
+}
+
+const inDays = (today: string, days: number) =>
+  new Date(Date.parse(`${today}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * Users on E5 with its premium features in different states. With the default 90 days, Vic is also
+ * inactive (OPT-002). Every other user is active, and every seat is assigned.
+ */
+async function oversizedTenant(setup: Setup) {
+  await isolateRuns(setup);
+  const today = await databaseToday();
+  microsoft.setSkus(setup.tenantId, [
+    sku(E5, 'ENTERPRISEPREMIUM', { enabled: 7, consumed: 7 }, [
+      // In E3 as well, so never premium.
+      [E5_TO_E3.smallerPlanIds[0] as string, 'IN_BOTH'],
+      // A newer version of an app E3 also has: ignored, whatever its state.
+      [E5_TO_E3.ignoredPlanIds[0] as string, 'IGNORED'],
+      [DEFENDER_P2, 'THREAT_INTELLIGENCE'],
+      [PHONE_SYSTEM, 'MCOEV'],
+      [UNKNOWN_FEATURE, 'SOMETHING_NEW'],
+    ]),
+  ]);
+  microsoft.setSubscriptions(setup.tenantId, [
+    subscription(SUB_E3, E5, 'ENTERPRISEPREMIUM', {
+      totalLicenses: 7,
+      nextLifecycleDateTime: `${inDays(today, 200)}T00:00:00Z`,
+    }),
+  ]);
+  microsoft.setUsers(setup.tenantId, [
+    user(oid(1), 'Pat Premium Off', [{ skuId: E5, disabledPlans: PREMIUM_OFF }]),
+    // AT-011: one premium feature on, and Unyzo can't see whether it's needed.
+    user(oid(2), 'Quin Phone On', [{ skuId: E5, disabledPlans: [DEFENDER_P2, UNKNOWN_FEATURE] }]),
+    user(oid(3), 'Rae Unknown On', [{ skuId: E5, disabledPlans: [DEFENDER_P2, PHONE_SYSTEM] }]),
+    // Off directly, but on from a group: on.
+    user(oid(4), 'Sam Split', [
+      { skuId: E5, disabledPlans: PREMIUM_OFF },
+      { skuId: E5, group: GROUP, disabledPlans: [DEFENDER_P2, UNKNOWN_FEATURE] },
+    ]),
+    user(oid(5), 'Tia Group Off', [{ skuId: E5, group: GROUP, disabledPlans: PREMIUM_OFF }]),
+    // A disabled account is OPT-003's.
+    user(oid(6), 'Uma Disabled', [{ skuId: E5, disabledPlans: PREMIUM_OFF }], false),
+    user(oid(7), 'Vic Idle Off', [{ skuId: E5, disabledPlans: PREMIUM_OFF }]),
+  ]);
+  microsoft.setActivity(setup.tenantId, [
+    ...['pat.premium.off', 'quin.phone.on', 'rae.unknown.on', 'sam.split', 'tia.group.off'].map(
+      (name) => ({ userPrincipalName: `${name}@contoso.example`, exchange: beforeReport(2) }),
+    ),
+    { userPrincipalName: 'uma.disabled@contoso.example', exchange: beforeReport(200) },
+    { userPrincipalName: 'vic.idle.off@contoso.example', exchange: beforeReport(120) },
+  ]);
+  expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+}
+
+describe('OPT-005: oversized plans (ADR-021, AT-011)', () => {
+  it('suggests the smaller plan only when every premium feature is already off', async () => {
+    const setup = await connected();
+    await oversizedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    expect(run.body.ruleVersions).toMatchObject({ 'OPT-005': 1, 'OPT-006': 1, 'OPT-007': 1 });
+    const found = await allRecommendations(setup, run.body.id);
+    expect(found.map(brief)).toEqual([
+      ['OPT-002', 'Vic Idle Off'],
+      ['OPT-003', 'Uma Disabled'],
+      // Held directly and from a group.
+      ['OPT-004', 'Sam Split'],
+      ['OPT-005', 'Pat Premium Off'],
+      ['OPT-005', 'Tia Group Off'],
+      ['OPT-005', 'Vic Idle Off'],
+    ]);
+    const pat = found.find((r) => r.user?.displayName === 'Pat Premium Off') as Recommendation;
+    // Review only, never high confidence (D12).
+    expect(pat).toMatchObject({
+      confidence: 'MEDIUM',
+      risk: 'MEDIUM',
+      seats: 1,
+      sku: { skuPartNumber: 'ENTERPRISEPREMIUM' },
+      blockingReasons: ['CHECK_PREMIUM_FEATURES'],
+    });
+    expect(pat.evidence).toEqual([
+      { label: 'Current plan', value: 'ENTERPRISEPREMIUM' },
+      { label: 'Smaller plan', value: E5_TO_E3.to.name },
+      {
+        label: 'Premium features, all turned off',
+        value:
+          'Microsoft 365 Phone System, Microsoft Defender for Office 365 (Plan 2), SOMETHING_NEW',
+      },
+      { label: 'Premium features checked', value: '3' },
+    ]);
+    const tia = found.find((r) => r.user?.displayName === 'Tia Group Off') as Recommendation;
+    expect(tia.blockingReasons).toEqual(['CHECK_PREMIUM_FEATURES', 'INHERITED_FROM_GROUP']);
+  });
+
+  it('saves the price difference, never counting an inactive user twice', async () => {
+    const setup = await connected();
+    await oversizedTenant(setup);
+    await addPrice(setup, {
+      skuId: E5,
+      unitPriceMonthly: '3000',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    const smaller = await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '1800.25',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    await putTerms(setup, SUB_E3, terms('MONTHLY', null)).expect(200);
+
+    const byName = (list: Recommendation[]) =>
+      Object.fromEntries(
+        (list as (Recommendation & Estimate)[]).map((r) => [
+          `${r.ruleCode} ${r.user?.displayName}`,
+          [r.potentialMonthly, r.realizableMonthly, r.billingRealization, r.unpricedLicenses],
+        ]),
+      );
+    const run = await startRun(setup).expect(201);
+    expect(byName(await allRecommendations(setup, run.body.id))).toMatchObject({
+      'OPT-005 Pat Premium Off': ['1199.7500', '1199.7500', 'NOW', 0],
+      'OPT-005 Tia Group Off': ['1199.7500', '1199.7500', 'NOW', 0],
+      // OPT-002 already counts Vic's whole E5: this one would count part of it again.
+      'OPT-005 Vic Idle Off': [null, null, 'NONE', 0],
+      'OPT-002 Vic Idle Off': ['3000.0000', '3000.0000', 'NOW', 0],
+    });
+    // Uma's 3000 (OPT-003), Vic's 3000, and two price differences.
+    expect(run.body.savings).toMatchObject({
+      potentialMonthly: '8399.5000',
+      realizableNowMonthly: '8399.5000',
+    });
+
+    // Without the smaller plan's price, the difference is unknown: never guessed.
+    await api().delete(`/v1/price-book/${smaller.body.id}`).set(headers(setup)).expect(204);
+    const unpriced = await startRun(setup).expect(201);
+    expect(byName(await allRecommendations(setup, unpriced.body.id))).toMatchObject({
+      'OPT-005 Pat Premium Off': [null, null, 'NOW', 1],
+    });
+
+    // A smaller plan that costs more saves nothing: never a negative amount.
+    await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '5000',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    const dearer = await startRun(setup).expect(201);
+    expect(byName(await allRecommendations(setup, dearer.body.id))).toMatchObject({
+      'OPT-005 Pat Premium Off': ['0.0000', '0.0000', 'NOW', 0],
+    });
+  });
+
+  it('finds nothing in a snapshot without service plans', async () => {
+    const setup = await connected();
+    await oversizedTenant(setup);
+    // As synced before slice 5: the products' features weren't stored.
+    await fixtures.admin.query(
+      `UPDATE tenant_skus SET service_plans = '[]' WHERE connection_id = $1`,
+      [setup.connectionId],
+    );
+    const run = await startRun(setup).expect(201);
+    expect(run.body.rules.map((r: { ruleCode: string }) => r.ruleCode)).not.toContain('OPT-005');
+  });
+});
+
+const SUB_EXTRA = '5a5a5a5a-0000-4000-8000-000000000004';
+const SUB_NO_DATE = '5a5a5a5a-0000-4000-8000-000000000005';
+const SUB_TRIAL = '5a5a5a5a-0000-4000-8000-000000000006';
+const SUB_PASSED = '5a5a5a5a-0000-4000-8000-000000000007';
+
+type Who = Setup | Record<string, string>;
+const headersOf = (who: Who) => ('connectionId' in who ? headers(who as Setup) : who);
+
+const renewalsOf = (who: Who) => api().get('/v1/renewals').set(headersOf(who));
+
+const decide = (who: Who, setup: Setup, subscriptionId: string, body: Record<string, unknown>) =>
+  api()
+    .put(`/v1/connections/${setup.connectionId}/subscriptions/${subscriptionId}/renewal-decision`)
+    .set(headersOf(who))
+    .send(body);
+
+/** Subscriptions renewing at different distances from today, with and without terms. */
+async function renewingTenant(setup: Setup) {
+  await isolateRuns(setup);
+  const today = await databaseToday();
+  const at = (days: number) => `${inDays(today, days)}T00:00:00Z`;
+  microsoft.setSkus(setup.tenantId, [
+    sku(E3, 'SPE_E3', { enabled: 15, consumed: 12 }),
+    sku(VISIO, 'VISIOCLIENT', { enabled: 3, consumed: 3 }),
+  ]);
+  microsoft.setSubscriptions(setup.tenantId, [
+    subscription(SUB_E3, E3, 'SPE_E3', { totalLicenses: 10, nextLifecycleDateTime: at(20) }),
+    subscription(SUB_E3_LATER, E3, 'SPE_E3', { totalLicenses: 5, nextLifecycleDateTime: at(200) }),
+    subscription(SUB_VISIO, VISIO, 'VISIOCLIENT', {
+      totalLicenses: 3,
+      nextLifecycleDateTime: at(60),
+    }),
+    // Renews beyond 90 days, but its notice period brings the deadline close.
+    subscription(SUB_EXTRA, oid(91), 'EXTRA_PLAN', {
+      totalLicenses: 4,
+      nextLifecycleDateTime: at(100),
+    }),
+    // Renews in 5 days, with 30 days' notice: too late to change.
+    subscription(SUB_PASSED, oid(95), 'PASSED_PLAN', {
+      totalLicenses: 2,
+      nextLifecycleDateTime: at(5),
+    }),
+    subscription(SUB_NO_DATE, oid(92), 'NO_DATE_PLAN', { nextLifecycleDateTime: null }),
+    // A trial renews nothing.
+    subscription(SUB_TRIAL, oid(93), 'TRIAL_PLAN', { isTrial: true, nextLifecycleDateTime: at(5) }),
+  ]);
+  microsoft.setUsers(setup.tenantId, []);
+  expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+  await putTerms(setup, SUB_E3, { ...terms('MONTHLY', null), noticeDays: 10 }).expect(200);
+  await putTerms(setup, SUB_EXTRA, { ...terms('ANNUAL', null), noticeDays: 75 }).expect(200);
+  await putTerms(setup, SUB_PASSED, { ...terms('ANNUAL', null), noticeDays: 30 }).expect(200);
+  await addPrice(setup, {
+    skuId: E3,
+    unitPriceMonthly: '100.5',
+    effectiveFrom: '2026-01-01',
+  }).expect(201);
+  return today;
+}
+
+describe('renewals (ADR-021, OPT-006, OPT-007)', () => {
+  it('lists billed subscriptions by notice deadline, with dates never guessed', async () => {
+    const setup = await connected();
+    const today = await renewingTenant(setup);
+    const pipeline = await renewalsOf(setup).expect(200);
+    expect(pipeline.body).toMatchObject({ currency: 'INR', today });
+    expect(
+      pipeline.body.data.map((r: Record<string, unknown>) => [
+        r.skuPartNumber,
+        r.renewsOn,
+        r.decideBy,
+        r.daysToDecide,
+        r.stage,
+      ]),
+    ).toEqual([
+      ['PASSED_PLAN', inDays(today, 5), inDays(today, -25), -25, 'NOTICE_PASSED'],
+      ['SPE_E3', inDays(today, 20), inDays(today, 10), 10, 'DECIDE_SOON'],
+      ['EXTRA_PLAN', inDays(today, 100), inDays(today, 25), 25, 'DECIDE_SOON'],
+      ['VISIOCLIENT', inDays(today, 60), inDays(today, 60), 60, 'UPCOMING'],
+      ['SPE_E3', inDays(today, 200), inDays(today, 200), 200, 'LATER'],
+      ['NO_DATE_PLAN', null, null, null, 'NO_DATE'],
+    ]);
+    expect(pipeline.body.data[1]).toMatchObject({
+      connectionId: setup.connectionId,
+      subscriptionId: SUB_E3,
+      totalLicenses: 10,
+      assignedLicenses: 12,
+      commitment: 'MONTHLY',
+      unitPriceMonthly: '100.5000',
+      monthlyCost: '1005.0000',
+      decision: null,
+    });
+    expect(pipeline.body.data[3]).toMatchObject({ commitment: null, monthlyCost: null });
+  });
+
+  it('reminds of each renewal in the window, and flags duplicate subscriptions', async () => {
+    const setup = await connected();
+    const today = await renewingTenant(setup);
+    const run = await startRun(setup).expect(201);
+    const found = (await allRecommendations(setup, run.body.id)).filter((r) =>
+      ['OPT-006', 'OPT-007'].includes(r.ruleCode),
+    ) as (Recommendation & Estimate & { subscriptionId: string | null })[];
+    expect(found.map((r) => [r.ruleCode, r.sku?.skuPartNumber ?? null, r.subscriptionId])).toEqual([
+      // Not in the licenses Microsoft listed, so no product name from the snapshot.
+      ['OPT-006', null, SUB_PASSED],
+      ['OPT-006', 'SPE_E3', SUB_E3],
+      // Not in the licenses Microsoft listed, so no product name from the snapshot.
+      ['OPT-006', null, SUB_EXTRA],
+      ['OPT-006', 'VISIOCLIENT', SUB_VISIO],
+      ['OPT-007', 'SPE_E3', null],
+    ]);
+    const [passed, e3, extra, visio, duplicate] = found;
+    // The deadline has passed: the term renews as it is unless someone acts now.
+    expect(passed).toMatchObject({ risk: 'HIGH' });
+    expect(passed?.evidence).toContainEqual({
+      label: 'Decide by',
+      value: `${inDays(today, -25)} (passed)`,
+    });
+    // Ten days to decide: urgent. Terms entered: a known date.
+    expect(e3).toMatchObject({ confidence: 'HIGH', risk: 'HIGH', seats: 10 });
+    expect(e3?.evidence).toEqual(
+      expect.arrayContaining([
+        { label: 'Decide by', value: inDays(today, 10) },
+        { label: 'Commitment', value: 'MONTHLY' },
+        { label: 'Licenses assigned, for this product', value: '12' },
+      ]),
+    );
+    expect(extra).toMatchObject({ confidence: 'HIGH', risk: 'MEDIUM' });
+    // Only Microsoft's date: less sure.
+    expect(visio).toMatchObject({ confidence: 'MEDIUM', risk: 'MEDIUM' });
+    expect(visio?.evidence).toContainEqual({ label: 'Commitment', value: 'Not entered' });
+    expect(duplicate).toMatchObject({
+      confidence: 'LOW',
+      seats: 15,
+      blockingReasons: ['CHECK_COTERMINATION_AND_PRICING'],
+    });
+    // Reminders and reviews, never savings.
+    for (const r of found) {
+      expect(r).toMatchObject({ potentialMonthly: null, billingRealization: 'NONE' });
+    }
+  });
+
+  it('records a renewal decision from the version last read, audited without its note', async () => {
+    const setup = await connected();
+    await renewingTenant(setup);
+    const missing = await decide(setup, setup, SUB_E3, {
+      decision: 'REDUCE',
+      targetLicenses: null,
+      version: null,
+    }).expect(400);
+    expect(missing.body.error.code).toBe('VALIDATION_FAILED');
+    await decide(setup, setup, SUB_E3, {
+      decision: 'RENEW',
+      targetLicenses: 3,
+      version: null,
+    }).expect(400);
+
+    const first = await decide(setup, setup, SUB_E3, {
+      decision: 'REDUCE',
+      targetLicenses: 8,
+      note: 'Two leavers in December',
+      version: null,
+    }).expect(200);
+    expect(first.body).toMatchObject({
+      decision: 'REDUCE',
+      targetLicenses: 8,
+      note: 'Two leavers in December',
+      version: 1,
+    });
+    const stale = await decide(setup, setup, SUB_E3, {
+      decision: 'CANCEL',
+      targetLicenses: null,
+      version: null,
+    }).expect(409);
+    expect(stale.body.error.code).toBe('VERSION_CONFLICT');
+    await decide(setup, setup, SUB_E3, {
+      decision: 'RENEW',
+      targetLicenses: null,
+      version: 1,
+    }).expect(200);
+
+    const pipeline = await renewalsOf(setup).expect(200);
+    const e3Row = pipeline.body.data.find(
+      (r: { subscriptionId: string }) => r.subscriptionId === SUB_E3,
+    );
+    expect(e3Row.decision).toMatchObject({
+      decision: 'RENEW',
+      note: null,
+      version: 2,
+    });
+    const { rows: audits } = await fixtures.admin.query<{ action: string; metadata: unknown }>(
+      `SELECT action, metadata FROM audit_events
+       WHERE target_id = $1 AND action LIKE 'renewal.%' ORDER BY occurred_at, id`,
+      [SUB_E3],
+    );
+    expect(audits.map((a) => a.action)).toEqual([
+      'renewal.decision_recorded',
+      'renewal.decision_recorded',
+    ]);
+    expect(audits[0]?.metadata).toMatchObject({
+      decision: 'REDUCE',
+      targetLicenses: 8,
+      hasNote: true,
+    });
+    expect(JSON.stringify(audits)).not.toContain('leavers');
+  });
+
+  it('needs renewal.manage to decide, and stays within the organization', async () => {
+    const setup = await connected();
+    await renewingTenant(setup);
+    const body = { decision: 'CANCEL', targetLicenses: null, version: null };
+    const auditor = await memberAs(setup, 'business_auditor');
+    await renewalsOf(auditor).expect(200);
+    await decide(auditor, setup, SUB_E3, body).expect(403);
+    const itAdmin = await memberAs(setup, 'business_it_admin');
+    await renewalsOf(itAdmin).expect(403);
+
+    const other = await connected();
+    expect((await renewalsOf(other).expect(200)).body.data).toEqual([]);
+    await decide(other, setup, SUB_E3, body).expect(404);
+    // Not a subscription in the last sync, or not an ID at all.
+    await decide(setup, setup, oid(94), body).expect(404);
+    await decide(setup, setup, 'not-a-guid', body).expect(400);
+  });
+});
+
+const signOff = (who: Who, runId: string) =>
+  api().post(`/v1/optimization-runs/${runId}/sign-off`).set(headersOf(who));
+
+describe('sign-off and the report export (ADR-021, D15, D16)', () => {
+  it('signs off only once everything is decided, then locks the decisions', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    expect(run.body).toMatchObject({ undecidedCount: 7, signOff: null });
+    const early = await signOff(setup, run.body.id).expect(409);
+    expect(early.body.error.code).toBe('NOT_READY');
+
+    const found = (await allRecommendations(setup, run.body.id)) as unknown as Reviewed[];
+    const [first, ...rest] = found as [Reviewed, ...Reviewed[]];
+    await step(setup, first.id, 'reject', { version: 1, note: 'Seats needed for hires' }).expect(
+      200,
+    );
+    for (const r of rest) await step(setup, r.id, 'approve', { version: 1 }).expect(200);
+
+    const manager = await memberAs(setup, 'license_manager');
+    await signOff(manager, run.body.id).expect(403);
+    const signed = await signOff(setup, run.body.id).expect(200);
+    expect(signed.body).toMatchObject({
+      undecidedCount: 0,
+      signOff: {
+        signedOffBy: { userId: expect.any(String) },
+        potentialMonthly: '0',
+        approved: 6,
+        rejected: 1,
+        applied: 0,
+      },
+    });
+    const again = await signOff(setup, run.body.id).expect(409);
+    expect(again.body.error.code).toBe('SIGNED_OFF');
+
+    // Locked: no reopening. Approved items can still be marked done.
+    const reopen = await step(setup, first.id, 'reopen', { version: 2 }).expect(409);
+    expect(reopen.body.error.code).toBe('SIGNED_OFF');
+    await step(setup, (rest[0] as Reviewed).id, 'mark-applied', { version: 2 }).expect(200);
+    const after = await api()
+      .get(`/v1/optimization-runs/${run.body.id}`)
+      .set(headers(setup))
+      .expect(200);
+    // The totals stay as signed.
+    expect(after.body.signOff).toMatchObject({ approved: 6, applied: 0 });
+
+    const { rows: audits } = await fixtures.admin.query<{ metadata: unknown }>(
+      `SELECT metadata FROM audit_events
+       WHERE target_id = $1 AND action = 'optimization.run_signed_off'`,
+      [run.body.id],
+    );
+    expect(audits).toHaveLength(1);
+    expect(audits[0]?.metadata).toMatchObject({ approved: 6, rejected: 1, currency: 'INR' });
+
+    const other = await connected();
+    await signOff(other, run.body.id).expect(404);
+  });
+
+  it('exports the recommendations as CSV, audited, within the organization', async () => {
+    const setup = await connected();
+    await assessedTenant(setup);
+    const run = await startRun(setup).expect(201);
+    const auditor = await memberAs(setup, 'business_auditor');
+    const file = await api()
+      .get(`/v1/optimization-runs/${run.body.id}/exports/recommendations`)
+      .set(auditor)
+      .buffer(true)
+      .parse((res, done) => {
+        let text = '';
+        res.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')));
+        res.on('end', () => done(null, text));
+      })
+      .expect(200);
+    expect(file.headers['content-type']).toContain('text/csv');
+    expect(file.headers['cache-control']).toBe('no-store');
+    const lines = (file.body as string).trimEnd().split('\r\n');
+    expect(lines[0]?.charCodeAt(0)).toBe(0xfeff);
+    expect(lines[0]?.slice(1)).toMatch(/^Rule,Rule version,Status,User,/);
+    expect(lines).toHaveLength(8);
+    // OPT-002 is about a user, so no product or subscription column.
+    expect(lines[2]).toContain(
+      'OPT-002,1,NEW,Bob Idle,bob.idle@contoso.example,,,1,MEDIUM,MEDIUM,INR',
+    );
+    const { rows } = await fixtures.admin.query(
+      `SELECT metadata FROM audit_events
+       WHERE target_id = $1 AND action = 'optimization.exported'`,
+      [run.body.id],
+    );
+    expect(rows).toEqual([{ metadata: { export: 'recommendations', rows: 7 } }]);
+
+    const other = await connected();
+    await api()
+      .get(`/v1/optimization-runs/${run.body.id}/exports/recommendations`)
+      .set(headers(other))
+      .expect(404);
   });
 });
