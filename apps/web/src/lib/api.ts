@@ -379,15 +379,28 @@ export interface OptimizationRun {
     unknownTermsCount: number;
     unpricedLicenses: number;
   };
+  // Recommendations still New or In review: sign-off needs none (D16).
+  undecidedCount: number;
+  signOff: {
+    signedOffAt: string;
+    signedOffBy: { userId: string; displayName: string | null } | null;
+    potentialMonthly: string;
+    realizableNowMonthly: string;
+    realizableAtRenewalMonthly: string;
+    approved: number;
+    rejected: number;
+    applied: number;
+  } | null;
 }
 
 export interface Recommendation {
   id: string;
   ruleCode: string;
   ruleVersion: number;
-  targetType: 'USER' | 'SKU' | 'CONNECTION';
+  targetType: 'USER' | 'SKU' | 'SUBSCRIPTION' | 'CONNECTION';
   user: { objectId: string; displayName: string | null; userPrincipalName: string } | null;
   sku: { skuId: string; skuPartNumber: string | null } | null;
+  subscriptionId: string | null;
   seats: number;
   confidence: 'LOW' | 'MEDIUM' | 'HIGH';
   risk: 'LOW' | 'MEDIUM' | 'HIGH';
@@ -403,4 +416,40 @@ export interface Recommendation {
   unpricedLicenses: number;
   evidence: { label: string; value: string }[];
   blockingReasons: string[];
+}
+
+export type RenewalChoice = 'RENEW' | 'REDUCE' | 'CANCEL';
+
+/** What the organization plans at renewal (D14). A record for people: Unyzo doesn't act on it. */
+export interface RenewalDecision {
+  decision: RenewalChoice;
+  targetLicenses: number | null;
+  note: string | null;
+  version: number;
+  updatedAt: string;
+}
+
+export interface Renewal {
+  connectionId: string;
+  subscriptionId: string;
+  commerceSubscriptionId: string | null;
+  skuId: string;
+  skuPartNumber: string;
+  status: string;
+  totalLicenses: number;
+  assignedLicenses: number | null;
+  commitment: Commitment | null;
+  renewsOn: string | null;
+  decideBy: string | null;
+  daysToDecide: number | null;
+  stage: 'NOTICE_PASSED' | 'DECIDE_SOON' | 'UPCOMING' | 'LATER' | 'NO_DATE';
+  unitPriceMonthly: string | null;
+  monthlyCost: string | null;
+  decision: RenewalDecision | null;
+}
+
+export interface RenewalList {
+  currency: string;
+  today: string;
+  data: Renewal[];
 }

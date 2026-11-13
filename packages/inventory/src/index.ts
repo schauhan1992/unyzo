@@ -88,11 +88,25 @@ const subscribedSku = z.object({
     suspended: z.number().int().min(0),
     lockedOut: z.number().int().min(0),
   }),
+  // The product's features (ADR-021), so OPT-005 can tell which premium ones a user has on. Older
+  // fakes and tenants may leave it out: then nothing is stored, and OPT-005 finds nothing.
+  servicePlans: z
+    .array(
+      z.object({
+        servicePlanId: guid,
+        servicePlanName: z.string().max(200),
+        appliesTo: z.string().max(40),
+        provisioningStatus: z.string().max(40),
+      }),
+    )
+    .max(500)
+    .default([]),
 });
 const subscribedSkus = z.object({ value: z.array(subscribedSku) });
 type Sku = z.output<typeof subscribedSku>;
 
-const SKU_FIELDS = 'skuId,skuPartNumber,appliesTo,capabilityStatus,consumedUnits,prepaidUnits';
+const SKU_FIELDS =
+  'skuId,skuPartNumber,appliesTo,capabilityStatus,consumedUnits,prepaidUnits,servicePlans';
 
 /** The documented user shape, keeping only identity, status and licenses. */
 const graphUser = z.object({
@@ -636,13 +650,14 @@ export class InventorySyncEngine {
       await c.query(
         `INSERT INTO tenant_skus (id, organization_id, connection_id, sync_run_id, sku_id,
            sku_part_number, applies_to, capability_status, enabled_units, warning_units,
-           suspended_units, locked_out_units, consumed_units)
+           suspended_units, locked_out_units, consumed_units, service_plans)
          SELECT gen_random_uuid(), $1, $2, $3, s.sku_id, s.sku_part_number, s.applies_to,
            s.capability_status, s.enabled_units, s.warning_units, s.suspended_units,
-           s.locked_out_units, s.consumed_units
+           s.locked_out_units, s.consumed_units, s.service_plans
          FROM jsonb_to_recordset($4::jsonb) AS s(sku_id uuid, sku_part_number text,
            applies_to text, capability_status text, enabled_units integer, warning_units integer,
-           suspended_units integer, locked_out_units integer, consumed_units integer)
+           suspended_units integer, locked_out_units integer, consumed_units integer,
+           service_plans jsonb)
          ON CONFLICT (sync_run_id, sku_id) DO NOTHING`,
         [
           run.organizationId,
@@ -659,6 +674,12 @@ export class InventorySyncEngine {
               suspended_units: sku.prepaidUnits.suspended,
               locked_out_units: sku.prepaidUnits.lockedOut,
               consumed_units: sku.consumedUnits,
+              service_plans: sku.servicePlans.map((plan) => ({
+                id: plan.servicePlanId,
+                name: plan.servicePlanName,
+                appliesTo: plan.appliesTo,
+                provisioningStatus: plan.provisioningStatus,
+              })),
             })),
           ),
         ],

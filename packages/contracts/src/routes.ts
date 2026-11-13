@@ -199,6 +199,9 @@ export const BLOCKING_REASON_CODES = [
   'INHERITED_FROM_GROUP',
   'KEEP_GROUP_ASSIGNMENT',
   'INSUFFICIENT_EVIDENCE',
+  'CHECK_PREMIUM_FEATURES',
+  'DECIDE_BY_NOTICE_DEADLINE',
+  'CHECK_COTERMINATION_AND_PRICING',
 ] as const;
 
 const level = z.enum(['LOW', 'MEDIUM', 'HIGH']);
@@ -238,6 +241,23 @@ const optimizationRunView = z.strictObject({
     // Licenses with no price, left out of every amount.
     unpricedLicenses: z.number().int().min(0),
   }),
+  // Recommendations still New or In review. Sign-off needs none (decision D16).
+  undecidedCount: z.number().int().min(0),
+  // Who signed the assessment off, when, and the totals they signed (ADR-021). Null until then.
+  signOff: z
+    .strictObject({
+      signedOffAt: timestamp,
+      signedOffBy: z
+        .strictObject({ userId: z.uuid(), displayName: z.string().nullable() })
+        .nullable(),
+      potentialMonthly: money,
+      realizableNowMonthly: money,
+      realizableAtRenewalMonthly: money,
+      approved: z.number().int().min(0),
+      rejected: z.number().int().min(0),
+      applied: z.number().int().min(0),
+    })
+    .nullable(),
 });
 
 const recommendationStatus = z.enum(['NEW', 'REVIEW', 'APPROVED', 'REJECTED', 'APPLIED']);
@@ -250,7 +270,7 @@ const recommendationView = z.strictObject({
   connectionId: z.uuid(),
   sourceSnapshotId: z.uuid(),
   activityAsOf: z.iso.date().nullable(),
-  targetType: z.enum(['USER', 'SKU', 'CONNECTION']),
+  targetType: z.enum(['USER', 'SKU', 'SUBSCRIPTION', 'CONNECTION']),
   user: z
     .strictObject({
       objectId: microsoftId,
@@ -259,6 +279,8 @@ const recommendationView = z.strictObject({
     })
     .nullable(),
   sku: z.strictObject({ skuId: microsoftId, skuPartNumber: z.string().nullable() }).nullable(),
+  // Microsoft's subscription ID, for a SUBSCRIPTION target (OPT-006).
+  subscriptionId: microsoftId.nullable(),
   seats: z.number().int().min(0),
   confidence: level,
   risk: level,
@@ -281,6 +303,41 @@ const recommendationView = z.strictObject({
 });
 
 const connectionId = { connectionId: z.uuid() };
+
+const renewalDecision = z.enum(['RENEW', 'REDUCE', 'CANCEL']);
+
+/** What the organization plans to do at renewal (decision D14). A record for people only. */
+const renewalDecisionView = z.strictObject({
+  decision: renewalDecision,
+  targetLicenses: z.number().int().min(0).nullable(),
+  note: z.string().nullable(),
+  version: z.number().int().min(1),
+  updatedAt: timestamp,
+});
+
+/** One billed subscription in the renewals pipeline (ADR-021). Missing dates are shown as missing. */
+const renewalView = z.strictObject({
+  connectionId: z.uuid(),
+  subscriptionId: microsoftId,
+  commerceSubscriptionId: z.string().nullable(),
+  skuId: microsoftId,
+  skuPartNumber: z.string(),
+  status: z.string(),
+  totalLicenses: z.number().int().min(0),
+  // Licenses assigned for this product, across all its subscriptions. Null when unknown.
+  assignedLicenses: z.number().int().min(0).nullable(),
+  commitment: commitment.nullable(),
+  // The entered term end, else Microsoft's next lifecycle date.
+  renewsOn: z.iso.date().nullable(),
+  // The renewal date minus the notice days entered (none entered: the renewal date).
+  decideBy: z.iso.date().nullable(),
+  daysToDecide: z.number().int().nullable(),
+  // NOTICE_PASSED, DECIDE_SOON (30 days), UPCOMING (90 days), LATER, or NO_DATE.
+  stage: z.enum(['NOTICE_PASSED', 'DECIDE_SOON', 'UPCOMING', 'LATER', 'NO_DATE']),
+  unitPriceMonthly: money.nullable(),
+  monthlyCost: money.nullable(),
+  decision: renewalDecisionView.nullable(),
+});
 
 /** One review step (ADR-020). Records a decision in Unyzo: nothing changes Microsoft 365. */
 function reviewRoute(
@@ -1051,6 +1108,90 @@ export const routes = {
       version: z.number().int().min(1).nullable(),
     }),
     errors: [{ status: 409, description: 'VERSION_CONFLICT: someone else changed it first' }],
+  }),
+
+  signOffOptimizationRun: defineRoute({
+    id: 'signOffOptimizationRun',
+    method: 'POST',
+    path: '/v1/optimization-runs/{runId}/sign-off',
+    summary:
+      'Sign an assessment off once every recommendation is decided. Locks its decisions (D16). Audited',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'license.action.approve' },
+    status: 200,
+    params: { runId: z.uuid() },
+    response: optimizationRunView,
+    errors: [
+      { status: 404, description: 'No such assessment in this organization' },
+      {
+        status: 409,
+        description:
+          'NOT_READY: some recommendations are still New or In review; SIGNED_OFF: already signed off',
+      },
+    ],
+  }),
+
+  exportRecommendations: defineRoute({
+    id: 'exportRecommendations',
+    method: 'GET',
+    path: '/v1/optimization-runs/{runId}/exports/recommendations',
+    summary:
+      'An assessment’s recommendations as a CSV file, with their evidence and status. Audited',
+    tag: 'Optimization',
+    access: { kind: 'permission', permission: 'optimization.read' },
+    status: 200,
+    params: { runId: z.uuid() },
+    response: null,
+    produces: 'text/csv',
+    errors: [{ status: 404, description: 'No such assessment in this organization' }],
+  }),
+
+  listRenewals: defineRoute({
+    id: 'listRenewals',
+    method: 'GET',
+    path: '/v1/renewals',
+    summary:
+      'Every billed subscription across the organization’s connections, soonest notice deadline first (ADR-021)',
+    tag: 'Commercial',
+    access: { kind: 'permission', permission: 'contract.read' },
+    status: 200,
+    response: z.strictObject({
+      currency,
+      today: z.iso.date(),
+      data: z.array(renewalView),
+    }),
+  }),
+
+  setRenewalDecision: defineRoute({
+    id: 'setRenewalDecision',
+    method: 'PUT',
+    path: '/v1/connections/{connectionId}/subscriptions/{subscriptionId}/renewal-decision',
+    summary:
+      'Record what the organization plans to do at renewal. Changes nothing in Microsoft 365. Audited',
+    tag: 'Commercial',
+    access: { kind: 'permission', permission: 'renewal.manage' },
+    status: 200,
+    params: { connectionId: z.uuid(), subscriptionId: microsoftId },
+    body: z
+      .strictObject({
+        decision: renewalDecision,
+        // REDUCE only: how many licenses to keep.
+        targetLicenses: z.number().int().min(0).max(1_000_000).nullable(),
+        note: z.string().trim().max(1000).optional(),
+        // The version last read, or null when deciding for the first time.
+        version: z.number().int().min(1).nullable(),
+      })
+      .refine((body) => (body.decision === 'REDUCE') === (body.targetLicenses !== null), {
+        message: 'Give how many licenses to keep when reducing, and only then',
+        path: ['targetLicenses'],
+      }),
+    bodyRequired: true,
+    response: renewalDecisionView,
+    errors: [
+      { status: 400, description: 'VALIDATION_FAILED: a reduction without a number of licenses' },
+      { status: 404, description: 'No such subscription in the last complete sync' },
+      { status: 409, description: 'VERSION_CONFLICT: someone else changed the decision first' },
+    ],
   }),
 
   inventorySummary: defineRoute({

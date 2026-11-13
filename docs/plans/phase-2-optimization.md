@@ -2,8 +2,9 @@
 
 - **Status:** Decisions D9 to D12 confirmed by the owner on 2026-11-09, as recommended (section 6).
   Slices 1 (activity, ADR-014), 2 (subscriptions, terms and prices, ADR-015), 3 (the rule engine with
-  OPT-001 to 004 and 008, ADR-016) and 4 (savings estimates and the review workflow, ADR-020) are built.
-  Slices 5 and 6 are not.
+  OPT-001 to 004 and 008, ADR-016), 4 (savings estimates and the review workflow, ADR-020) and 5
+  (oversized plans, renewals and the signed-off report, ADR-021) are built. Slice 6 (the live session)
+  is deferred to the first pilot (owner decision, 2026-11-13).
 - **Date:** 2026-11-09
 - **PRD scope:** UNY-021 to UNY-030 (section 10, Phase 2), with sections 5 (commercial and optimization
   tables), 6.2, 7, 7.1 and 9, DO 16 to 18, DON'T 06 to 10 and 16, and AT-009 to AT-012
@@ -93,21 +94,23 @@ All are tenant-scoped with forced row-level security and composite foreign keys,
 
 ## 4. Delivery order
 
-| Slice                                 | Stories           | What you can see at the end                                                                   |
-| ------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------- |
-| 1. Activity                           | UNY-021           | Each user's last activity per workload and its date. Concealed or missing data shown honestly |
-| 2. Subscriptions, prices and terms    | UNY-022, 023      | Subscriptions with renewal dates. A price book and contract terms you can edit                |
-| 3. Rule engine and first rules        | UNY-024, 025      | Run an assessment: OPT-001, 002, 003, 004 and 008, each with evidence, confidence and risk    |
-| 4. Savings and review                 | UNY-027, 028      | Potential and realizable amounts, NCE blocking (AT-012), and the review workflow              |
-| 5. Oversized plans, renewals, reports | UNY-026, 029, 030 | OPT-005, 006 and 007, the renewal pipeline, and an assessment report to sign off              |
-| 6. Live session                       | All               | A licensed tenant: real activity data, a real assessment, compared by hand                    |
+| Slice                                 | Stories           | What you can see at the end                                                                                                          |
+| ------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| 1. Activity                           | UNY-021           | Each user's last activity per workload and its date. Concealed or missing data shown honestly                                        |
+| 2. Subscriptions, prices and terms    | UNY-022, 023      | Subscriptions with renewal dates. A price book and contract terms you can edit                                                       |
+| 3. Rule engine and first rules        | UNY-024, 025      | Run an assessment: OPT-001, 002, 003, 004 and 008, each with evidence, confidence and risk                                           |
+| 4. Savings and review                 | UNY-027, 028      | Potential and realizable amounts, NCE blocking (AT-012), and the review workflow                                                     |
+| 5. Oversized plans, renewals, reports | UNY-026, 029, 030 | OPT-005, 006 and 007, the renewal pipeline, and an assessment report to sign off                                                     |
+| 6. Live session                       | All               | Deferred to the first pilot (owner decision, 2026-11-13). A licensed tenant: real activity data, a real assessment, compared by hand |
 
 ## 5. Risks
 
 - **A licensed tenant is needed.** Phase 2 is about licenses and their use, and the Phase 1 test
   tenant has none. Without one, slice 6 can't happen, and the rules are proven only against the
-  documented shapes. A Microsoft 365 developer sandbox, a paid trial, or a pilot customer is needed
-  before Phase 2 can be signed off.
+  documented shapes. The owner deferred slice 6 on 2026-11-13 ("Defer it, note it for the pilot"):
+  Phase 2 is signed off as built and tested against the documented shapes, not yet checked on a real
+  tenant. The check runs read-only on the first pilot customer's tenant, before any savings figure is
+  shown to them, and covers every Phase 2 rule (OPT-001 to 008), the savings amounts and the report.
 - **New permissions mean consenting again.** Adding `Reports.Read.All` (and the permissions in D9 and
   D10) means every connected tenant must approve again. Until they do, activity rules return
   INSUFFICIENT_EVIDENCE, and the connection says what's missing.
@@ -123,3 +126,67 @@ All are tenant-scoped with forced row-level security and composite foreign keys,
 | D10 | Read subscriptions and renewal dates from Microsoft? | **Yes, add `Organization.Read.All`.** It reverses D4's "no", now with a feature that needs it                           |
 | D11 | Where do prices and terms come from?                 | **Entered in Unyzo,** per organization. Partner Center pricing is Phase 3                                               |
 | D12 | How far does OPT-005 (oversized plan) go?            | **Review only, never high confidence,** with the premium features it would remove listed for a person to check (AT-011) |
+
+## 7. Slice 5 design
+
+Slice 5 covers UNY-026 (oversized plans), UNY-029 (the report) and UNY-030 (renewals), plus OPT-005, 006
+and 007. As before, **nothing changes in Microsoft 365.**
+
+### OPT-005: oversized plan (AT-011)
+
+Usage reports show mail, files and Teams activity, but **not** whether someone relies on a premium
+security or compliance feature. So activity alone can never prove a plan is too big.
+
+- **New data, no new permission:** the sync also stores each product's service plans (its features),
+  from the same `subscribedSkus` call already made.
+- **A versioned list of downgrade pairs** shipped with Unyzo, for example Microsoft 365 E5 to E3,
+  Office 365 E5 to E3, and Microsoft 365 Business Premium to Business Standard. For each pair it lists
+  the features that only the bigger plan has.
+- **A candidate** is a user whose assignments of the bigger plan have **every one of those premium
+  features turned off**, so dropping to the smaller plan removes nothing they have. If any premium
+  feature is on, there's no recommendation: Unyzo can't see whether it's used (AT-011).
+- **Review only, never high confidence** (D12). The evidence lists the premium features and their state.
+- **Money:** the price difference, only when both plans have a price; realizable according to the
+  bigger plan's terms, as in slice 4.
+
+### OPT-006: renewal coming up
+
+A reminder for each subscription whose renewal date (the entered term end, or else Microsoft's next
+lifecycle date) is within **90 days**, or whose notice
+deadline (renewal date minus notice days) is within 30 days. The evidence shows seats bought, seats
+assigned, the price and the deadline. Risk is high when the deadline is under 14 days away or has passed.
+No money: it's a prompt to decide.
+
+### OPT-007: duplicate subscriptions
+
+Two or more active, non-trial subscriptions for the same product in one connection. Review only, low
+confidence, no money: merging them depends on co-termination and pricing that Unyzo can't see.
+
+### Renewals pipeline (UNY-030)
+
+- `GET /v1/renewals` (`contract.read`): every subscription with its renewal date, notice deadline,
+  commitment, seats bought and assigned, and monthly cost at today's price, soonest deadline first.
+  Missing dates or terms are shown as missing, never guessed.
+- **A renewal decision** (`renewal.manage`): record what you plan to do at renewal (renew, reduce to N
+  seats, or cancel) with a note. Version-guarded and audited, like the review workflow. It's a record
+  for people; Unyzo doesn't act on it.
+- A **Renewals** screen, as in the PRD sitemap.
+
+### The assessment report and sign-off (UNY-029, exit criterion)
+
+- **A report page** for one assessment: scope, data dates, every recommendation with its evidence,
+  status and amounts, the totals labelled potential or realizable, and what's missing. Laid out to print
+  or save as PDF from the browser.
+- **A CSV export** of the same recommendations, streamed and audited like the Phase 1 exports.
+- **Sign-off** (`license.action.approve`): allowed only once every recommendation is decided (approved,
+  rejected or done). It records who signed, when, and the totals, and is audited. After sign-off, that
+  assessment's decisions are locked, except marking approved items done.
+
+### Decisions for the owner
+
+| #   | Decision                              | Confirmed by the owner on 2026-11-11, as recommended                                         |
+| --- | ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| D13 | What makes a plan "oversized"?        | **Every premium feature already turned off** for that user. Otherwise no recommendation      |
+| D14 | Record renewal decisions?             | **Yes**, as a version-guarded, audited record. Unyzo doesn't act on it                       |
+| D15 | Report format                         | **A printable page plus CSV.** A server-made PDF needs a headless browser, so it comes later |
+| D16 | When can an assessment be signed off? | **Only once every recommendation is decided,** then its decisions are locked                 |

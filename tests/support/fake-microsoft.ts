@@ -291,7 +291,14 @@ function activityCsv(tenant: FakeTenant, refreshDate: string): string {
 export function user(
   id: string,
   name: string,
-  licenses: { skuId: string; group?: string; state?: string; error?: string }[] = [],
+  licenses: {
+    skuId: string;
+    group?: string;
+    state?: string;
+    error?: string;
+    // Service plans turned off in this assignment (OPT-005).
+    disabledPlans?: string[];
+  }[] = [],
   accountEnabled = true,
 ) {
   return {
@@ -301,14 +308,14 @@ export function user(
     accountEnabled,
     assignedLicenses: [...new Set(licenses.map((l) => l.skuId))].map((skuId) => ({
       skuId,
-      disabledPlans: [],
+      disabledPlans: licenses.find((l) => l.skuId === skuId && !l.group)?.disabledPlans ?? [],
     })),
     licenseAssignmentStates: licenses.map((l) => ({
       skuId: l.skuId,
       assignedByGroup: l.group ?? null,
       state: l.state ?? 'Active',
       error: l.error ?? 'None',
-      disabledPlans: [],
+      disabledPlans: l.disabledPlans ?? [],
       lastUpdatedDateTime: '2026-11-01T00:00:00Z',
     })),
   };
@@ -351,6 +358,8 @@ export function sku(
   skuId: string,
   skuPartNumber: string,
   units: { enabled?: number; consumed?: number; warning?: number; suspended?: number } = {},
+  // The product's features: [servicePlanId, servicePlanName], each a per-user plan.
+  plans: [string, string][] = [],
 ) {
   return {
     accountName: 'Sample account',
@@ -364,7 +373,12 @@ export function sku(
       suspended: units.suspended ?? 0,
       warning: units.warning ?? 0,
     },
-    servicePlans: [],
+    servicePlans: plans.map(([servicePlanId, servicePlanName]) => ({
+      servicePlanId,
+      servicePlanName,
+      provisioningStatus: 'Success',
+      appliesTo: 'User',
+    })),
     skuId,
     skuPartNumber,
     subscriptionIds: [],

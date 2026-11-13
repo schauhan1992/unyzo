@@ -24,6 +24,7 @@ export function AppShell({
           <Link href="/licenses">Licenses</Link>
           <Link href="/users">Users</Link>
           <Link href="/subscriptions">Subscriptions</Link>
+          <Link href="/renewals">Renewals</Link>
           <Link href="/optimize">Optimize</Link>
           <Link href="/connections">Connections</Link>
           <Link href="/audit">Audit log</Link>

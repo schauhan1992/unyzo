@@ -85,3 +85,19 @@ export async function reviewRecommendation(form: FormData): Promise<void> {
   );
   redirect(`/optimize?${back}`);
 }
+
+/** Signs an assessment off (D16) once every recommendation is decided. Locks its decisions. */
+export async function signOffAssessment(form: FormData): Promise<void> {
+  const organizationId = await organizationOrRedirect();
+  const run = text(form, 'run');
+  if (!/^[0-9a-f-]{36}$/i.test(run)) redirect('/optimize?error=failed');
+  const result = await apiSend(`/v1/optimization-runs/${run}/sign-off`, {
+    method: 'POST',
+    organizationId,
+  });
+  redirect(
+    result.status === 200
+      ? `/optimize?run=${run}&result=signed-off`
+      : `/optimize?run=${run}&error=${errorCodeOf(result.body) ?? 'failed'}`,
+  );
+}

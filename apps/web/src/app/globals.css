@@ -438,3 +438,29 @@ nav[aria-label='Main'] a {
 nav[aria-label='Rules'] a[aria-current='page'] {
   font-weight: 600;
 }
+
+/* The assessment report (D15): printed, or saved as a PDF from the browser. */
+.report-rule {
+  break-inside: auto;
+}
+
+@media print {
+  .topbar,
+  .skip-link,
+  .no-print {
+    display: none !important;
+  }
+
+  body {
+    background: #fff;
+    color: #000;
+  }
+
+  .report tr {
+    break-inside: avoid;
+  }
+
+  .table-scroll {
+    overflow: visible;
+  }
+}

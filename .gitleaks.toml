@@ -1,0 +1,11 @@
+# Gitleaks configuration: every default rule, plus one narrow exception.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = """
+The OPT-005 downgrade catalog (ADR-021) lists Microsoft's public service plan IDs next to their
+published names, such as "Microsoft Customer Key". The generic API key rule mistakes those pairs for
+secrets. The file is generated from Microsoft's reference CSV and holds no credentials.
+"""
+paths = ['''packages/optimization/src/downgrades\.ts$''']

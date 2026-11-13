@@ -3,6 +3,7 @@ import { recordAllowed } from '@unyzo/auditing';
 import { runAssessment } from '@unyzo/optimization';
 import { isUuid, withTenantTransaction, type TrustedTenantContext } from '@unyzo/tenancy';
 import type pg from 'pg';
+import { csvRow, exportFileName, UTF8_BOM, type CsvSink } from '../http/csv.js';
 import { ApiError } from '../http/errors.js';
 import { PG_POOL } from '../tokens.js';
 
@@ -21,7 +22,7 @@ export type ReviewAction = keyof typeof REVIEW_ACTIONS;
 
 /** Review state and savings, for every recommendation query. */
 const RECOMMENDATION_COLUMNS = `rec.id, rec.rule_code, rec.rule_version, rec.target_type,
-  rec.provider_user_object_id, rec.sku_id, rec.seats, rec.confidence, rec.risk,
+  rec.provider_user_object_id, rec.sku_id, rec.subscription_id, rec.seats, rec.confidence, rec.risk,
   rec.status, rec.version, rec.status_note, rec.status_changed_at,
   rec.evidence, rec.blocking_reasons, rec.created_at, o.currency,
   se.potential_monthly::text AS potential_monthly, se.realizable_monthly::text AS realizable_monthly,
@@ -37,6 +38,29 @@ const RECOMMENDATION_FROM = `FROM recommendations rec
   LEFT JOIN tenant_skus s ON s.sync_run_id = $2 AND s.sku_id = rec.sku_id`;
 const DEFAULT_INACTIVE_DAYS: InactiveDays = 90;
 
+/** The recommendations CSV (ADR-021). Amounts are estimates: never verified against a bill. */
+const RECOMMENDATION_CSV_COLUMNS = [
+  'Rule',
+  'Rule version',
+  'Status',
+  'User',
+  'User principal name',
+  'Product',
+  'Subscription',
+  'Licenses',
+  'Confidence',
+  'Risk',
+  'Currency',
+  'Estimated potential per month',
+  'Estimated realizable per month',
+  'When realizable',
+  'Realizable from',
+  'Licenses without a price',
+  'Evidence',
+  'Check before acting',
+  'Decision note',
+] as const;
+
 interface RunRow {
   id: string;
   connection_id: string;
@@ -47,11 +71,26 @@ interface RunRow {
   activity_report_date: string | null;
   rule_versions: Record<string, number>;
   recommendation_count: number;
+  signed_off_at: Date | null;
+  signed_off_by_user_id: string | null;
+  signed_off_by_name: string | null;
+  sign_off_totals: SignOffTotals | null;
+}
+
+/** What a sign-off records (ADR-021): the totals as signed, amounts as exact decimal text. */
+interface SignOffTotals {
+  potentialMonthly: string;
+  realizableNowMonthly: string;
+  realizableAtRenewalMonthly: string;
+  approved: number;
+  rejected: number;
+  applied: number;
 }
 
 const RUN_COLUMNS = `r.id, r.connection_id, r.sync_run_id, r.created_at, r.inactive_days,
   r.activity_status, r.activity_report_date::text AS activity_report_date, r.rule_versions,
-  r.recommendation_count`;
+  r.recommendation_count, r.signed_off_at, r.signed_off_by_user_id, r.sign_off_totals,
+  (SELECT display_name FROM users WHERE id = r.signed_off_by_user_id) AS signed_off_by_name`;
 
 /** Assessments and their recommendations (ADR-016). Nothing here changes Microsoft 365. */
 @Injectable()
@@ -207,6 +246,19 @@ export class OptimizationService {
           'Someone else changed this first. Reload it, then try again.',
         );
       }
+      // Shares the assessment's lock with sign-off, so a sign-off can't land between this check and
+      // the change. Once signed off, its decisions stand: only marking approved items done remains.
+      const { rows: locked } = await client.query<{ signed_off_at: Date | null }>(
+        'SELECT signed_off_at FROM optimization_runs WHERE id = $1 FOR SHARE',
+        [before.optimization_run_id],
+      );
+      if (locked[0]?.signed_off_at && action !== 'mark-applied') {
+        throw new ApiError(
+          409,
+          'SIGNED_OFF',
+          'This assessment is signed off, so its decisions are locked. Run a new assessment to change them.',
+        );
+      }
       const step = REVIEW_ACTIONS[action];
       if (!(step.from as readonly Status[]).includes(before.status)) {
         throw new ApiError(
@@ -254,6 +306,125 @@ export class OptimizationService {
       const row = after[0];
       if (!row) throw new Error('Recommendation not found after its review step');
       return toRecommendationView(row, run);
+    });
+  }
+
+  /**
+   * Signs an assessment off (decision D16): only once nothing is New or In review. Records who, when,
+   * and the totals as signed, and locks the assessment's decisions. Audited.
+   */
+  signOff(tenant: TrustedTenantContext, runId: string, correlationId: string) {
+    return withTenantTransaction(this.pool, tenant, async (db, client) => {
+      const { rows } = await client.query<{ signed_off_at: Date | null }>(
+        `SELECT signed_off_at FROM optimization_runs
+         WHERE id = $1 AND organization_id = $2 FOR UPDATE`,
+        [runId, tenant.organizationId],
+      );
+      const run = rows[0];
+      if (!run) throw new ApiError(404, 'NOT_FOUND', 'Assessment not found');
+      if (run.signed_off_at) {
+        throw new ApiError(409, 'SIGNED_OFF', 'This assessment is already signed off.');
+      }
+      const before = await this.summary(client, runId);
+      if (before.undecidedCount > 0) {
+        throw new ApiError(
+          409,
+          'NOT_READY',
+          `Decide every recommendation first: ${before.undecidedCount} still New or In review.`,
+        );
+      }
+      const { rows: counted } = await client.query<{
+        approved: number;
+        rejected: number;
+        applied: number;
+      }>(
+        `SELECT count(*) FILTER (WHERE status = 'APPROVED')::int AS approved,
+                count(*) FILTER (WHERE status = 'REJECTED')::int AS rejected,
+                count(*) FILTER (WHERE status = 'APPLIED')::int AS applied
+         FROM recommendations WHERE optimization_run_id = $1`,
+        [runId],
+      );
+      const totals: SignOffTotals = {
+        potentialMonthly: before.savings.potentialMonthly,
+        realizableNowMonthly: before.savings.realizableNowMonthly,
+        realizableAtRenewalMonthly: before.savings.realizableAtRenewalMonthly,
+        approved: counted[0]?.approved ?? 0,
+        rejected: counted[0]?.rejected ?? 0,
+        applied: counted[0]?.applied ?? 0,
+      };
+      await client.query(
+        `UPDATE optimization_runs
+         SET signed_off_by_user_id = $2, signed_off_at = now(), sign_off_totals = $3
+         WHERE id = $1`,
+        [runId, tenant.userId, JSON.stringify(totals)],
+      );
+      await recordAllowed(db, tenant, {
+        action: 'optimization.run_signed_off',
+        correlationId,
+        targetType: 'optimization_run',
+        targetId: runId,
+        metadata: {
+          connectionId: before.connectionId,
+          currency: before.savings.currency,
+          ...totals,
+        },
+      });
+      return this.summary(client, runId);
+    });
+  }
+
+  /**
+   * The assessment's recommendations as CSV (ADR-021), in the listing's order, with evidence and
+   * amounts as text. Amounts are estimates, labelled as such in the column names. Audited.
+   */
+  exportRecommendations(
+    tenant: TrustedTenantContext,
+    runId: string,
+    correlationId: string,
+    sink: CsvSink,
+  ) {
+    return withTenantTransaction(this.pool, tenant, async (db, client) => {
+      const run = await this.findRun(client, runId);
+      const { rows } = await client.query<RecommendationRow>(
+        `SELECT ${RECOMMENDATION_COLUMNS} ${RECOMMENDATION_FROM}
+         WHERE rec.optimization_run_id = $1
+         ORDER BY rec.rule_code, rec.sort_key, rec.id`,
+        [runId, run.sync_run_id],
+      );
+      await recordAllowed(db, tenant, {
+        action: 'optimization.exported',
+        correlationId,
+        targetType: 'optimization_run',
+        targetId: runId,
+        metadata: { export: 'recommendations', rows: rows.length },
+      });
+      sink.start(exportFileName('assessment', run.created_at), run.created_at);
+      await sink.write(UTF8_BOM + csvRow(RECOMMENDATION_CSV_COLUMNS));
+      for (const row of rows) {
+        await sink.write(
+          csvRow([
+            row.rule_code,
+            row.rule_version,
+            row.status,
+            row.display_name ?? row.user_principal_name ?? null,
+            row.user_principal_name,
+            row.sku_part_number,
+            row.subscription_id,
+            row.seats,
+            row.confidence,
+            row.risk,
+            row.currency,
+            row.potential_monthly,
+            row.realizable_monthly,
+            row.billing_realization,
+            row.realization_date,
+            row.unpriced_licenses,
+            row.evidence.map((item) => `${item.label}: ${item.value}`).join('; '),
+            row.blocking_reasons.join('; '),
+            row.status_note,
+          ]),
+        );
+      }
     });
   }
 
@@ -369,6 +540,11 @@ export class OptimizationService {
     );
     const total = totals[0];
     if (!total) throw new Error('Assessment totals missing');
+    const { rows: undecided } = await client.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM recommendations
+       WHERE optimization_run_id = $1 AND status IN ('NEW', 'REVIEW')`,
+      [runId],
+    );
     return {
       id: run.id,
       connectionId: run.connection_id,
@@ -387,6 +563,17 @@ export class OptimizationService {
         unknownTermsCount: total.unknown,
         unpricedLicenses: total.unpriced,
       },
+      undecidedCount: undecided[0]?.count ?? 0,
+      signOff:
+        run.signed_off_at && run.sign_off_totals
+          ? {
+              signedOffAt: run.signed_off_at,
+              signedOffBy: run.signed_off_by_user_id
+                ? { userId: run.signed_off_by_user_id, displayName: run.signed_off_by_name }
+                : null,
+              ...run.sign_off_totals,
+            }
+          : null,
     };
   }
 }
@@ -395,9 +582,10 @@ interface RecommendationRow {
   id: string;
   rule_code: string;
   rule_version: number;
-  target_type: 'USER' | 'SKU' | 'CONNECTION';
+  target_type: 'USER' | 'SKU' | 'SUBSCRIPTION' | 'CONNECTION';
   provider_user_object_id: string | null;
   sku_id: string | null;
+  subscription_id: string | null;
   seats: number;
   confidence: 'LOW' | 'MEDIUM' | 'HIGH';
   risk: 'LOW' | 'MEDIUM' | 'HIGH';
@@ -436,6 +624,7 @@ function toRecommendationView(row: RecommendationRow, run: RunRow) {
         }
       : null,
     sku: row.sku_id ? { skuId: row.sku_id, skuPartNumber: row.sku_part_number } : null,
+    subscriptionId: row.subscription_id,
     seats: row.seats,
     confidence: row.confidence,
     risk: row.risk,
