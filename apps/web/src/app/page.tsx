@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import type { CSSProperties } from 'react';
 import { AppShell } from '@/components/app-shell';
+import { CountUp } from '@/components/count-up';
 import { InventoryState } from '@/components/inventory-state';
 import { FailureNotice, Notice } from '@/components/states';
 import {
@@ -15,11 +17,41 @@ import {
 } from '@/lib/api';
 
 function Stat({ label, value, href }: { label: string; value: number; href?: string }) {
-  const text = value.toLocaleString('en-GB');
+  const text = <CountUp value={value} />;
   return (
     <div>
       <dt>{label}</dt>
       <dd>{href ? <Link href={href}>{text}</Link> : text}</dd>
+    </div>
+  );
+}
+
+/** How much of what's bought is in use, as a bar that fills when the page opens. */
+function Utilization({ assigned, purchased }: { assigned: number; purchased: number }) {
+  if (purchased <= 0) return null;
+  const percent = Math.round((assigned / purchased) * 100);
+  return (
+    <div className="meter">
+      <div className="meter-label">
+        <span id="utilization-label">Licenses in use</span>
+        <strong>
+          {percent}% · {assigned.toLocaleString('en-GB')} of {purchased.toLocaleString('en-GB')}
+        </strong>
+      </div>
+      <div
+        className="meter-track"
+        role="meter"
+        aria-labelledby="utilization-label"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.min(percent, 100)}
+      >
+        <div
+          className="meter-fill"
+          data-tone={percent > 100 ? 'warning' : undefined}
+          style={{ '--value': `${Math.min(percent, 100)}%` } as CSSProperties}
+        />
+      </div>
     </div>
   );
 }
@@ -73,6 +105,7 @@ function Dashboard({
                 href="/licenses"
               />
             </dl>
+            <Utilization assigned={licenses.assigned} purchased={licenses.purchased} />
           </section>
           <section className="panel" aria-labelledby="users-heading">
             <h2 id="users-heading">

@@ -1,5 +1,8 @@
 import type { ReactNode } from 'react';
 import type { ApiResult } from '@/lib/api';
+import { icons } from './icons';
+
+const TONE_ICONS = { neutral: icons.info, warning: icons.warning, success: icons.check };
 
 export function Notice({
   title,
@@ -8,12 +11,15 @@ export function Notice({
 }: {
   title: string;
   children: ReactNode;
-  tone?: 'neutral' | 'warning';
+  tone?: 'neutral' | 'warning' | 'success';
 }) {
   return (
     <section className={`notice notice-${tone}`} role={tone === 'warning' ? 'alert' : undefined}>
-      <h2>{title}</h2>
-      <div>{children}</div>
+      <span className="notice-icon">{TONE_ICONS[tone]}</span>
+      <div className="notice-body">
+        <h2>{title}</h2>
+        <div>{children}</div>
+      </div>
     </section>
   );
 }

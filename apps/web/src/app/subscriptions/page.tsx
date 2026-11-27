@@ -150,7 +150,11 @@ export default async function SubscriptionsPage({
       <p className="subtitle">
         What your organization subscribes to, its contract terms, and what you pay per license.
       </p>
-      {result && RESULTS[result] ? <Notice title="Saved">{RESULTS[result]}</Notice> : null}
+      {result && RESULTS[result] ? (
+        <Notice title="Saved" tone="success">
+          {RESULTS[result]}
+        </Notice>
+      ) : null}
       {error ? (
         <Notice title="That didn’t work" tone="warning">
           {ERRORS[error] ?? 'The change couldn’t be saved. Try again.'}

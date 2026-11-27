@@ -111,7 +111,9 @@ export default async function RenewalsPage({
         changes nothing in Microsoft 365: make the change with Microsoft or your partner.
       </p>
       {result === 'decision-saved' ? (
-        <Notice title="Saved">The decision was recorded. Nothing changed in Microsoft 365.</Notice>
+        <Notice title="Saved" tone="success">
+          The decision was recorded. Nothing changed in Microsoft 365.
+        </Notice>
       ) : null}
       {error ? (
         <Notice title="That didn’t work" tone="warning">

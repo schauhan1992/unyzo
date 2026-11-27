@@ -43,7 +43,7 @@ export default async function PlatformOptimizationPage({
         Optimize page, which then wins.
       </p>
       {result === 'saved' ? (
-        <Notice title="Saved">
+        <Notice title="Saved" tone="success">
           The new default applies to each organization’s next assessment.
         </Notice>
       ) : null}
