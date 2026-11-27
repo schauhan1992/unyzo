@@ -97,7 +97,7 @@ export class Fixtures {
     await this.admin.query(
       `INSERT INTO access_grants (id, relationship_id, provider_org_id, customer_org_id,
          principal_membership_id, actions, valid_until, granted_by_user_id)
-       VALUES ($1, $2, $3, $4, $5, ARRAY['org.read', 'audit.read'], now() + interval '1 day', $6)`,
+       VALUES ($1, $2, $3, $4, $5, ARRAY['org.read', 'license.read'], now() + interval '1 day', $6)`,
       [id, relationshipId, providerOrgId, customerOrgId, principalMembershipId, grantedByUserId],
     );
     return id;

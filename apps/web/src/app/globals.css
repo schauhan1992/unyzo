@@ -1627,3 +1627,26 @@ nav[aria-label='Rules'] a[aria-current='page'] {
     overflow: visible;
   }
 }
+
+/* Acting for a customer through a partner's grant (ADR-024). */
+.acting-banner {
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 14px;
+}
+
+.invitation-code {
+  font-size: 18px;
+  letter-spacing: 0.05em;
+}
+
+.grant-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}

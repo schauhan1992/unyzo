@@ -265,13 +265,29 @@ describe('AT-003 and partner relationships', () => {
     await api().get('/v1/audit-events').set(as(mspTech, acme)).expect(403);
   });
 
-  it('still denies with an active grant, because grant evaluation does not exist yet', async () => {
+  it('lets a technician in through a live grant, only for what it grants (ADR-024)', async () => {
     const provider = await fixtures.organization('MSP', 'Granted MSP');
     const tech = await fixtures.user('Granted technician');
     const techMember = await fixtures.member(provider, tech.id, 'partner_technician');
     const relationship = await fixtures.relationship(provider, northwind);
-    await fixtures.grant(relationship, provider, northwind, techMember, northwindOwner.id);
-    await api().get('/v1/organizations/current').set(as(tech, northwind)).expect(403);
+    const grant = await fixtures.grant(
+      relationship,
+      provider,
+      northwind,
+      techMember,
+      northwindOwner.id,
+    );
+    // The grant holds org.read and license.read: reading the organization works.
+    await api().get('/v1/organizations/current').set(as(tech, northwind)).expect(200);
+    // Audit is never grantable.
+    const denied = await api().get('/v1/audit-events').set(as(tech, northwind)).expect(403);
+    expect(denied.body.error.code).toBe('PERMISSION_DENIED');
+    const { rows } = await fixtures.admin.query(
+      `SELECT via_grant_id, via_organization_id FROM audit_events
+       WHERE organization_id = $1 AND actor_user_id = $2 ORDER BY occurred_at DESC, id LIMIT 1`,
+      [northwind, tech.id],
+    );
+    expect(rows[0]).toEqual({ via_grant_id: grant, via_organization_id: provider });
   });
 
   it('does not extend partner-admin rights to customers', async () => {

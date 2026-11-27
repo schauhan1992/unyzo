@@ -181,6 +181,14 @@ export function primaryConnection(connections: Connection[]): Connection | undef
 export interface Me {
   user: { id: string; email: string; displayName: string };
   memberships: { organizationId: string; organizationName: string; organizationType: string }[];
+  // Customers this person acts for through a partner's live grant (ADR-024).
+  grants: {
+    organizationId: string;
+    organizationName: string;
+    partnerOrganizationId: string;
+    partnerOrganizationName: string;
+    validUntil: string;
+  }[];
   platformPermissions: string[];
 }
 
@@ -236,12 +244,13 @@ export async function loadSession(): Promise<ApiResult<{ me: Me; organizationId:
   const me = await apiRequest<Me>('/v1/me');
   if (me.kind !== 'ok') return me;
   const selected = (await cookies()).get(ORGANIZATION_COOKIE)?.value;
-  const memberships = me.data.memberships;
-  const match = memberships.find((m) => m.organizationId === selected);
-  return {
-    kind: 'ok',
-    data: { me: me.data, organizationId: (match ?? memberships[0])?.organizationId ?? null },
-  };
+  // Own organizations first, then customers through a grant. The API checks access every time.
+  const choices = [
+    ...me.data.memberships.map((m) => m.organizationId),
+    ...me.data.grants.map((g) => g.organizationId),
+  ];
+  const organizationId = choices.find((id) => id === selected) ?? choices[0] ?? null;
+  return { kind: 'ok', data: { me: me.data, organizationId } };
 }
 
 export interface License {
@@ -474,4 +483,36 @@ export interface RenewalList {
   currency: string;
   today: string;
   data: Renewal[];
+}
+
+/** Partners and grants (ADR-024). */
+export interface PartnerRelationship {
+  id: string;
+  type: 'MSP' | 'RESELLER' | 'DISTRIBUTOR';
+  status: 'PENDING' | 'ACTIVE' | 'REVOKED';
+  side: 'CUSTOMER' | 'PARTNER';
+  partner: { id: string; name: string };
+  customer: { id: string; name: string };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PartnerGrant {
+  id: string;
+  relationshipId: string;
+  membershipId: string;
+  person: { displayName: string; email: string } | null;
+  permissions: string[];
+  validUntil: string;
+  live: boolean;
+  revokedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PartnerInvitation {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
 }

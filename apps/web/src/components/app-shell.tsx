@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { Me } from '@/lib/api';
 import { selectOrganization, signOut } from '@/lib/actions';
+import { formatDay } from '@/lib/format';
 import { BrandMark, icons } from './icons';
 import { NavLinks, ShellFrame, type NavItem } from './nav';
 
@@ -16,6 +17,7 @@ const WORKSPACE: NavItem[] = [
 
 const ADMIN: NavItem[] = [
   { href: '/connections', label: 'Connections', icon: 'connections' },
+  { href: '/partners', label: 'Partners', icon: 'partners' },
   { href: '/audit', label: 'Audit log', icon: 'audit' },
 ];
 
@@ -48,14 +50,21 @@ export function AppShell({
   organizationId: string | null;
   children: ReactNode;
 }) {
-  const organization = me.memberships.find((m) => m.organizationId === organizationId);
+  // Acting for a customer through a partner's grant (ADR-024): said on every page.
+  const acting = me.grants.find((g) => g.organizationId === organizationId);
+  const organizationName =
+    me.memberships.find((m) => m.organizationId === organizationId)?.organizationName ??
+    acting?.organizationName;
+  // A partner's staff don't manage a customer's partners (D28).
+  const admin = acting ? ADMIN.filter((item) => item.href !== '/partners') : ADMIN;
+  const choices = me.memberships.length + me.grants.length;
   const sidebar = (
     <aside className="sidebar" id="sidebar">
       <Brand />
       <p className="nav-section">Workspace</p>
       <NavLinks items={WORKSPACE} label="Main" />
       <p className="nav-section">Administration</p>
-      <NavLinks items={ADMIN} label="Administration" />
+      <NavLinks items={admin} label="Administration" />
       {me.platformPermissions.includes('platform.feature.manage') ? (
         <>
           <p className="nav-section">Platform</p>
@@ -63,7 +72,7 @@ export function AppShell({
         </>
       ) : null}
       <div className="sidebar-footer">
-        {me.memberships.length > 1 ? (
+        {choices > 1 ? (
           <form action={selectOrganization} className="inline-form">
             <label htmlFor="organizationId" className="visually-hidden">
               Organization
@@ -78,6 +87,15 @@ export function AppShell({
                   {membership.organizationName}
                 </option>
               ))}
+              {me.grants.length > 0 ? (
+                <optgroup label="Customers">
+                  {me.grants.map((grant) => (
+                    <option key={grant.organizationId} value={grant.organizationId}>
+                      {grant.organizationName} (for {grant.partnerOrganizationName})
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
             </select>
             <button type="submit">Switch</button>
           </form>
@@ -88,9 +106,7 @@ export function AppShell({
           </span>
           <span className="user-name">
             {me.user.displayName}
-            {organization ? (
-              <span className="org-name">{organization.organizationName}</span>
-            ) : null}
+            {organizationName ? <span className="org-name">{organizationName}</span> : null}
           </span>
         </div>
         <form action={signOut}>
@@ -109,6 +125,13 @@ export function AppShell({
         Skip to content
       </a>
       <ShellFrame brand={<Brand />} sidebar={sidebar}>
+        {acting ? (
+          <p className="acting-banner" role="status">
+            You’re working for <strong>{acting.organizationName}</strong> through{' '}
+            {acting.partnerOrganizationName}’s access, until {formatDay(acting.validUntil)}. You can
+            only do what they granted, and everything you do is recorded in their audit log.
+          </p>
+        ) : null}
         <main id="main">{children}</main>
       </ShellFrame>
     </>

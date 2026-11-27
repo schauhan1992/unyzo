@@ -2,7 +2,7 @@
 
 - **Status:** Approved by the owner on 2026-11-28, as written, with decisions D21 to D26 as recommended
   (section 6). D25 also settles Migration Studio's M3. Slice 1 (secrets and the permission list,
-  ADR-023) is built; slices 2 to 7 are not.
+  ADR-023) and slice 2 (partners and grants, ADR-024) are built; slices 3 to 7 are not.
 - **Date:** 2026-11-28
 - **PRD scope:** UNY-031 to UNY-042 (section 10, Phase 3), with sections 2, 3 and 3.1 (the trust
   model), 6.1 and 6.2, 8 (`/v1/relationships`, `/v1/action-requests`), DO 06, 12, 27 and 29, DON'T 01
@@ -134,3 +134,55 @@ Slices 1 to 3 change nothing in Microsoft. Slice 5 is the first to write to a cu
 | D24 | Which license actions in Phase 3?       | **Remove a direct license, assign a license, and swap one for another** (OPT-005, 009). Never groups             |
 | D25 | Whose entitlement does an MSP use? (M3) | **The customer's.** A partner acts in the customer's organization, so the customer's plan applies                |
 | D26 | Which payment provider?                 | **Decide in slice 6.** Razorpay suits INR in India; Stripe suits other countries. Until then, plans set by Unyzo |
+
+## 7. Slice 2 design: partners and grants
+
+Built as designed below; ADR-024 has the details.
+
+UNY-031, 032 and 041. Nothing here changes Microsoft 365.
+
+### How access works
+
+- **Today** a partner member who names a customer's organization is refused at the membership check,
+  and nothing reads the relationship or grant tables. Slice 2 adds one more path, tried only when the
+  person isn't a member of the organization they name.
+- **A live grant** lets the request in only if all of these hold at that moment:
+  - the grant names this person's membership in the partner organization, which is active
+  - the relationship between the two organizations is active, and both organizations are active
+  - the grant isn't revoked and hasn't expired
+- **Its permissions** are the grant's own list, never more than the customer's grantable list (D28).
+  The partner's own roles in their organization never carry over.
+- **The request then runs as the customer** (the same row-level security as the customer's own staff),
+  one customer at a time, as ADR-002 planned. Every allowed and denied action is audited in the
+  customer's log with the grant and the partner organization, so the customer sees who acted, for whom
+  and under which grant.
+- **Revocation** takes effect on the next request: there is no cache. Ending a relationship revokes
+  all its grants.
+
+### The flow
+
+1. **The customer creates an invitation code** (an owner, `partner.relationship.manage`): single use,
+   valid 7 days.
+2. **The partner's admin requests a relationship with that code** (`POST /v1/relationships`). It
+   starts as pending.
+3. **The customer's owner approves or declines it.** Either side can end it later.
+4. **The customer grants named partner staff** specific permissions until a date. The customer can
+   change or revoke a grant at any time.
+5. **Partner staff pick the customer** from their organization switcher, and the screens show they're
+   acting for the customer, through which partner.
+
+### Screens
+
+- **Customer:** a Partners page with invitation codes, pending requests, active partners, their staff's
+  grants, and revoke buttons.
+- **Partner:** a Customers page with requests, relationships and the staff each customer granted.
+- **Everywhere:** a banner while acting for a customer.
+
+### Decisions for the owner
+
+| #   | Decision                                  | Confirmed by the owner on 2026-11-28                                                                                                                                     |
+| --- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D27 | How does a partner find a customer?       | **An invitation code from the customer, then the customer approves.** Partners can't look customers up                                                                   |
+| D28 | Which permissions can a customer grant?   | **Read and propose:** licenses, users, optimization, contracts and renewals, running assessments, proposing changes. Not approving, members, billing or partner settings |
+| D29 | How long can a grant last?                | **Up to one year, 90 days by default,** renewable by the customer                                                                                                        |
+| D30 | Can a grant be limited to one connection? | **Not in slice 2:** a grant covers the customer's whole organization. Per-connection limits come later if needed                                                         |
