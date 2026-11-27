@@ -124,7 +124,7 @@ export default async function ConnectionsPage({
         anything in your tenant.
       </p>
       {result === 'connected' ? (
-        <Notice title="Microsoft 365 is connected">
+        <Notice title="Microsoft 365 is connected" tone="success">
           Access was verified, and the first sync has started. Licenses usually appear within a
           minute.
         </Notice>

@@ -2,6 +2,42 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { Me } from '@/lib/api';
 import { selectOrganization, signOut } from '@/lib/actions';
+import { BrandMark, icons } from './icons';
+import { NavLinks, ShellFrame, type NavItem } from './nav';
+
+const WORKSPACE: NavItem[] = [
+  { href: '/', label: 'Overview', icon: 'overview' },
+  { href: '/licenses', label: 'Licenses', icon: 'licenses' },
+  { href: '/users', label: 'Users', icon: 'users' },
+  { href: '/subscriptions', label: 'Subscriptions', icon: 'subscriptions' },
+  { href: '/renewals', label: 'Renewals', icon: 'renewals' },
+  { href: '/optimize', label: 'Optimize', icon: 'optimize' },
+];
+
+const ADMIN: NavItem[] = [
+  { href: '/connections', label: 'Connections', icon: 'connections' },
+  { href: '/audit', label: 'Audit log', icon: 'audit' },
+];
+
+const PLATFORM: NavItem[] = [
+  { href: '/platform/feature-flags', label: 'Feature flags', icon: 'flags' },
+  { href: '/platform/optimization', label: 'Platform defaults', icon: 'settings' },
+];
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const letters = parts.length > 1 ? [parts[0], parts[parts.length - 1]] : parts;
+  return letters.map((part) => part?.[0]?.toUpperCase() ?? '').join('') || '?';
+}
+
+function Brand() {
+  return (
+    <Link href="/" className="brand">
+      <BrandMark />
+      Unyzo
+    </Link>
+  );
+}
 
 export function AppShell({
   me,
@@ -12,54 +48,69 @@ export function AppShell({
   organizationId: string | null;
   children: ReactNode;
 }) {
+  const organization = me.memberships.find((m) => m.organizationId === organizationId);
+  const sidebar = (
+    <aside className="sidebar" id="sidebar">
+      <Brand />
+      <p className="nav-section">Workspace</p>
+      <NavLinks items={WORKSPACE} label="Main" />
+      <p className="nav-section">Administration</p>
+      <NavLinks items={ADMIN} label="Administration" />
+      {me.platformPermissions.includes('platform.feature.manage') ? (
+        <>
+          <p className="nav-section">Platform</p>
+          <NavLinks items={PLATFORM} label="Platform" />
+        </>
+      ) : null}
+      <div className="sidebar-footer">
+        {me.memberships.length > 1 ? (
+          <form action={selectOrganization} className="inline-form">
+            <label htmlFor="organizationId" className="visually-hidden">
+              Organization
+            </label>
+            <select
+              id="organizationId"
+              name="organizationId"
+              defaultValue={organizationId ?? undefined}
+            >
+              {me.memberships.map((membership) => (
+                <option key={membership.organizationId} value={membership.organizationId}>
+                  {membership.organizationName}
+                </option>
+              ))}
+            </select>
+            <button type="submit">Switch</button>
+          </form>
+        ) : null}
+        <div className="user-chip">
+          <span className="avatar" aria-hidden="true">
+            {initials(me.user.displayName)}
+          </span>
+          <span className="user-name">
+            {me.user.displayName}
+            {organization ? (
+              <span className="org-name">{organization.organizationName}</span>
+            ) : null}
+          </span>
+        </div>
+        <form action={signOut}>
+          <button type="submit" className="sign-out">
+            {icons.signOut}
+            Sign out
+          </button>
+        </form>
+      </div>
+    </aside>
+  );
+
   return (
     <>
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <header className="topbar">
-        <strong className="brand">Unyzo</strong>
-        <nav aria-label="Main">
-          <Link href="/">Overview</Link>
-          <Link href="/licenses">Licenses</Link>
-          <Link href="/users">Users</Link>
-          <Link href="/subscriptions">Subscriptions</Link>
-          <Link href="/renewals">Renewals</Link>
-          <Link href="/optimize">Optimize</Link>
-          <Link href="/connections">Connections</Link>
-          <Link href="/audit">Audit log</Link>
-          {me.platformPermissions.includes('platform.feature.manage') ? (
-            <>
-              <Link href="/platform/feature-flags">Feature flags</Link>
-              <Link href="/platform/optimization">Platform defaults</Link>
-            </>
-          ) : null}
-        </nav>
-        <div className="topbar-end">
-          {me.memberships.length > 1 ? (
-            <form action={selectOrganization} className="inline-form">
-              <label htmlFor="organizationId">Organization</label>
-              <select
-                id="organizationId"
-                name="organizationId"
-                defaultValue={organizationId ?? undefined}
-              >
-                {me.memberships.map((membership) => (
-                  <option key={membership.organizationId} value={membership.organizationId}>
-                    {membership.organizationName}
-                  </option>
-                ))}
-              </select>
-              <button type="submit">Switch</button>
-            </form>
-          ) : null}
-          <span className="user-name">{me.user.displayName}</span>
-          <form action={signOut}>
-            <button type="submit">Sign out</button>
-          </form>
-        </div>
-      </header>
-      <main id="main">{children}</main>
+      <ShellFrame brand={<Brand />} sidebar={sidebar}>
+        <main id="main">{children}</main>
+      </ShellFrame>
     </>
   );
 }
