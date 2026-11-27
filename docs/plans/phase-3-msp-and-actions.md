@@ -1,0 +1,135 @@
+# Phase 3 plan: MSPs and controlled license actions
+
+- **Status:** Approved by the owner on 2026-11-28, as written, with decisions D21 to D26 as recommended
+  (section 6). Nothing is built. D25 also settles Migration Studio's M3.
+- **Date:** 2026-11-28
+- **PRD scope:** UNY-031 to UNY-042 (section 10, Phase 3), with sections 2, 3 and 3.1 (the trust
+  model), 6.1 and 6.2, 8 (`/v1/relationships`, `/v1/action-requests`), DO 06, 12, 27 and 29, DON'T 01
+  to 03, 08, 14, 15 and 24, and AT-003, AT-004, AT-009 and AT-013 to AT-018
+- **Amendment 001:** Phase 3 also builds the shared foundation Migration Studio needs: module
+  entitlements (ADR-018), Key Vault, and a permission list per capability
+- **Exit criterion (PRD):** multiple scoped partner customers, and approved, reconciled license actions
+
+## 1. What Phase 3 delivers
+
+- **MSPs work for their customers, only as far as each customer allows.** A customer approves a
+  partner, then grants named partner staff specific actions, for a limited time, and can revoke at
+  any moment. A partner never owns a customer's data, and nothing is inherited.
+- **The first changes to Microsoft 365.** Removing or assigning a license, from a reviewed
+  recommendation or by hand: a dry run, an approval by someone allowed to approve, then one write to
+  Microsoft, checked afterwards. Write access is a separate, visible consent by the customer.
+- **Plans and billing.** What an organization has bought decides which modules it can use (ADR-018).
+
+**Not in Phase 3:** Partner Center or CSP ordering (buying or reducing subscriptions), white labelling,
+Google Workspace, Migration Studio itself, and AI explanations.
+
+## 2. Microsoft facts this plan relies on
+
+Checked against Microsoft's documentation on 2026-11-28. To be confirmed in a live session.
+
+| Need                    | Source                                   | Permission                                                        | Notes                                                                                                                   |
+| ----------------------- | ---------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Assign or remove        | `POST /users/{id}/assignLicense`         | `LicenseAssignment.ReadWrite.All` (least privileged, application) | `addLicenses` (SKU and disabled plans) and `removeLicenses`. The page says nothing on errors, throttling or idempotency |
+| Group-inherited license | `POST /groups/{id}/assignLicense`        | Same family                                                       | A user's inherited copy can't be removed on the user (AT-009, DON'T 08). Phase 3 never changes groups                   |
+| Read back the result    | `GET /users/{id}` with assigned licenses | Read permission already granted                                   | Used to reconcile every write (AT-015, DON'T 15)                                                                        |
+
+## 3. Design
+
+### 3.1 Partners, grants and revocation (UNY-031, 032, 041)
+
+- **Relationships:** a partner organization requests one (`POST /v1/relationships`); the customer's
+  owner approves or declines it. Either side can end it. The tables already exist (Phase 0); today
+  grants are never evaluated, so partners are always denied.
+- **Grants:** the customer grants a named partner member specific permissions (from the same registry,
+  such as `license.read` or `license.action.propose`), optionally limited to connections, until a date.
+  Never more than the customer's own roles allow.
+- **The access guard** resolves the actor, the effective (customer) organization and a live grant on
+  every request. Row-level security gets the customer's organization only through a valid grant, never
+  from what the client sends (DON'T 01, 03, AT-003).
+- **Revocation** stops new requests at once and blocks anything queued for that partner (AT-004). Two
+  partners with grants to the same customer never see each other's work (AT-016).
+- **Partner roles:** `partner_admin` manages relationships and staff; `partner_technician` acts only
+  through grants; `partner_commercial` sees licenses and renewals read-only.
+
+### 3.2 Portfolio, renewals and exports across customers (UNY-033, 034, 042)
+
+- **Portfolio:** a partner sees each customer it holds a grant for: connection health, licenses,
+  the latest assessment's totals, and renewals due. Every figure comes from that customer's own data,
+  read through the grant, one customer at a time.
+- **Renewals across customers:** the slice 5 pipeline, for every granted customer, soonest deadline
+  first.
+- **Exports:** the CSV exports, across customers, only with `license.read` on each.
+
+### 3.3 Write access and license actions (UNY-035 to 038)
+
+- **Elevated consent (UNY-036):** writing needs `LicenseAssignment.ReadWrite.All`, which the read-only
+  inventory app doesn't have. The customer's owner sees exactly what it allows and approves it
+  separately (PRD 6.1). Without it, actions show as unavailable and say why.
+- **An action request** (`POST /v1/action-requests`) names the users, the licenses to remove or assign,
+  and the recommendation it came from, if any. Unyzo first **dry-runs** it against the last sync and
+  Microsoft's current state: a group-inherited license is refused (AT-009), and a missing license or
+  seat is reported.
+- **Approval** (`license.action.approve`) records who approved and when. Recommended: never the person
+  who requested it (decision D23).
+- **Execution** (`license.action.execute`):
+  - checks the request is still current, and refuses it if anything changed since approval (AT-013)
+  - writes to Microsoft once per user, with an idempotency key, so a repeat can't write twice (AT-014)
+  - after an unknown failure, reads Microsoft's state before any retry, never retrying blindly (AT-015,
+    DON'T 15)
+  - records each user's outcome, and marks the recommendation done only when Microsoft shows the change
+- **Subscription reconciliation (UNY-035):** after actions, compare what Microsoft reports (seats
+  bought and assigned, renewal dates) with the terms, prices and renewal decisions in Unyzo, and list
+  the differences for a person to resolve. Unyzo never orders or cancels seats.
+- Every step is audited. No step runs on its own: every write needs a person's approval (DO 29).
+
+### 3.4 Plans, entitlements and billing (UNY-039, 040; ADR-018)
+
+- **Plans** grant modules (`LICENSE_OPTIMIZATION`, `MIGRATION_STUDIO`) with limits; an organization's
+  subscription to a plan gives its entitlements. The access guard checks a route's module after its
+  permission. Existing organizations get `LICENSE_OPTIMIZATION`, so nothing breaks.
+- **Limits are enforced** (AT-017), and the screens say what isn't bought and how to get it.
+- **Billing webhooks:** a payment provider's events are stored once by their event ID, so a repeat
+  has one effect (AT-018), and update the subscription.
+
+### 3.5 Shared foundation (Amendment 001)
+
+- **Secrets (UNY-007):** credentials move behind a small interface, backed by Azure Key Vault with a
+  managed identity in Azure, and by the environment in local development and tests.
+- **A permission list per capability:** each feature declares the Microsoft permissions it needs
+  (read inventory, read usage, write licenses), so consent screens and checks come from one list.
+
+## 4. Delivery order
+
+| Slice                              | Stories               | What you can see at the end                                                         |
+| ---------------------------------- | --------------------- | ----------------------------------------------------------------------------------- |
+| 1. Foundation                      | UNY-007, M-002, M-003 | Secrets behind Key Vault; a permission list per capability. No visible change       |
+| 2. Partners and grants             | UNY-031, 032, 041     | A partner requests, a customer approves and grants, staff act within it, revocation |
+| 3. Portfolio and partner views     | UNY-033, 034, 042     | A partner's customers, renewals across them, and exports                            |
+| 4. Write consent and dry runs      | UNY-036, 037          | Customers grant write access; action requests with dry runs and approvals           |
+| 5. Execution and reconciliation    | UNY-038, 035          | Approved actions change licenses in Microsoft, checked afterwards                   |
+| 6. Plans, entitlements and billing | UNY-039, 040, M-001   | Modules gated by what's bought; payment events update subscriptions                 |
+| 7. Live session                    | All                   | A real partner and customer tenant, with real license changes, compared by hand     |
+
+Slices 1 to 3 change nothing in Microsoft. Slice 5 is the first to write to a customer's tenant.
+
+## 5. Risks
+
+- **Writes are the first irreversible step.** A wrong removal can cost a user access to mail or files.
+  Hence dry runs, separate approval, one write per user and reading back every result.
+- **A tenant to write to is needed.** Like Phase 2's live session, slice 7 needs a licensed tenant
+  that permits changes: a developer sandbox, a paid trial or a pilot customer who agrees.
+- **Key Vault needs Azure.** Slice 1 needs an Azure subscription, a vault and a managed identity for
+  the deployed API, or it stays on the environment until deployment.
+- **Payment provider terms and tax.** Taking money needs a merchant account, and invoices may need
+  GST handling, which is outside Unyzo's scope (PRD: not an accounting suite).
+
+## 6. Decisions for the owner
+
+| #   | Decision                                | Confirmed by the owner on 2026-11-28                                                                             |
+| --- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| D21 | Where do credentials live?              | **Azure Key Vault in Azure, the environment locally,** behind one interface. Needs an Azure subscription         |
+| D22 | How is write access consented?          | **A separate Microsoft app for writes,** consented on its own, so read-only customers never grant it             |
+| D23 | Can someone approve their own action?   | **No: the approver must be a different person** from the requester                                               |
+| D24 | Which license actions in Phase 3?       | **Remove a direct license, assign a license, and swap one for another** (OPT-005, 009). Never groups             |
+| D25 | Whose entitlement does an MSP use? (M3) | **The customer's.** A partner acts in the customer's organization, so the customer's plan applies                |
+| D26 | Which payment provider?                 | **Decide in slice 6.** Razorpay suits INR in India; Stripe suits other countries. Until then, plans set by Unyzo |
