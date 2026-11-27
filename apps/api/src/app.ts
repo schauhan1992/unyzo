@@ -26,6 +26,8 @@ import { OrganizationsController } from './modules/organizations.controller.js';
 import { OrganizationsService } from './modules/organizations.service.js';
 import { FeatureFlagsService } from './modules/feature-flags.service.js';
 import { PlatformFeatureFlagsController } from './modules/platform-feature-flags.controller.js';
+import { PlatformOptimizationController } from './modules/platform-optimization.controller.js';
+import { PlatformOptimizationService } from './modules/platform-optimization.service.js';
 import { SessionsService } from './modules/sessions.service.js';
 import { API_CONFIG, AUTH_PROVIDER, ENTRA_FETCH, MICROSOFT_GRAPH, PG_POOL } from './tokens.js';
 import { ConnectionsController } from './modules/connections.controller.js';
@@ -64,6 +66,7 @@ const SHARED_CONTROLLERS = [
   OrganizationsController,
   AuditController,
   PlatformFeatureFlagsController,
+  PlatformOptimizationController,
 ];
 
 /** Every controller the API can register, for the contract coverage test. */
@@ -117,6 +120,7 @@ class AppModule {
         InventoryService,
         CommercialService,
         OptimizationService,
+        PlatformOptimizationService,
         {
           provide: MICROSOFT_GRAPH,
           inject: [ENTRA_FETCH],

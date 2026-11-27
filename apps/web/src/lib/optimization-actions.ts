@@ -35,11 +35,14 @@ export async function startAssessment(form: FormData): Promise<void> {
 export async function savePolicy(form: FormData): Promise<void> {
   const organizationId = await organizationOrRedirect();
   const version = text(form, 'version');
+  // Empty: follow the platform default. The API checks the range.
+  const mailOnly = text(form, 'mailOnlyDays');
   const result = await apiSend('/v1/optimization-policy', {
     method: 'PUT',
     organizationId,
     body: {
       inactiveDays: Number.parseInt(text(form, 'inactiveDays'), 10),
+      mailOnlyDaysOverride: /^\d{1,3}$/.test(mailOnly) ? Number(mailOnly) : null,
       version: version ? Number.parseInt(version, 10) : null,
     },
   });

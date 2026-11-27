@@ -29,7 +29,10 @@ export function AppShell({
           <Link href="/connections">Connections</Link>
           <Link href="/audit">Audit log</Link>
           {me.platformPermissions.includes('platform.feature.manage') ? (
-            <Link href="/platform/feature-flags">Feature flags</Link>
+            <>
+              <Link href="/platform/feature-flags">Feature flags</Link>
+              <Link href="/platform/optimization">Platform defaults</Link>
+            </>
           ) : null}
         </nav>
         <div className="topbar-end">

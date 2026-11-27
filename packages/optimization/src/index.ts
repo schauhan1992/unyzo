@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { DOWNGRADE_PAIRS, SERVICE_PLAN_NAMES } from './downgrades.js';
+import { USAGE_PROFILE_PAIRS } from './usage-profile.js';
 
 export { DOWNGRADE_CATALOG_VERSION, DOWNGRADE_PAIRS, SERVICE_PLAN_NAMES } from './downgrades.js';
+export { MAIL_ONLY_DAYS, USAGE_PROFILE_PAIRS } from './usage-profile.js';
+export type { UsageProfilePair } from './usage-profile.js';
 export type { DowngradePair } from './downgrades.js';
 
 /**
@@ -33,6 +36,9 @@ export const BLOCKING_REASONS = [
   'DECIDE_BY_NOTICE_DEADLINE',
   // OPT-007: merging subscriptions depends on co-termination and pricing Unyzo can't see.
   'CHECK_COTERMINATION_AND_PRICING',
+  // OPT-009: usage reports can't see desktop Office apps, Defender, Intune, Conditional Access,
+  // retention or legal hold, any of which a premium plan may be bought for.
+  'CHECK_WHAT_REPORTS_CANNOT_SEE',
 ] as const;
 export type BlockingReason = (typeof BLOCKING_REASONS)[number];
 
@@ -56,6 +62,7 @@ export const RULE_VERSIONS = {
   'OPT-006': 1,
   'OPT-007': 1,
   'OPT-008': 1,
+  'OPT-009': 1,
 } as const;
 export type RuleCode = keyof typeof RULE_VERSIONS;
 
@@ -74,6 +81,8 @@ export interface AssessmentInput {
   syncRunId: string;
   requestedByUserId: string;
   inactiveDays: 30 | 60 | 90;
+  /** OPT-009's window (D18): 14 to 180 days, from the organization or the platform default. */
+  mailOnlyDays: number;
   activityStatus: string | null;
   /** The report's own date, as YYYY-MM-DD. */
   activityReportDate: string | null;
@@ -404,6 +413,82 @@ async function duplicateSubscriptions(client: pg.PoolClient, input: AssessmentIn
   return rows;
 }
 
+const userOf = (row: RecommendationRow) => row.provider_user_object_id;
+
+/** OPT-009's premium plans and the smaller plan each would move to (D19). */
+const USAGE_PAIRS_JSON = JSON.stringify(
+  USAGE_PROFILE_PAIRS.map((pair) => ({
+    from_sku: pair.from.skuId,
+    to_sku: pair.to.skuId,
+    to_name: pair.to.name,
+  })),
+);
+
+/**
+ * OPT-009 (ADR-022, D17 to D20): an enabled user on a premium plan whose usage report row shows mail
+ * activity within the window, and no OneDrive, SharePoint, Viva Engage or Skype activity in it. Teams
+ * is allowed. Low confidence and high risk: the report can't see desktop Office apps, security or
+ * compliance features. Runs only with fresh, named activity, and leaves out users another rule already
+ * flags (`excluded`), so nobody is suggested two changes to one plan.
+ */
+async function mailOnlyUsers(
+  client: pg.PoolClient,
+  input: AssessmentInput,
+  excluded: (string | null)[],
+) {
+  const { rows } = await client.query<RecommendationRow>(
+    `WITH pairs AS (
+       SELECT * FROM jsonb_to_recordset($2::jsonb) AS p(from_sku uuid, to_sku uuid, to_name text)
+     ),
+     held AS (
+       SELECT a.user_object_id, a.sku_id, bool_or(a.assigned_by_group IS NOT NULL) AS inherited
+       FROM license_assignments a
+       JOIN pairs p ON p.from_sku = a.sku_id
+       WHERE a.sync_run_id = $1
+       GROUP BY a.user_object_id, a.sku_id
+     )
+     SELECT 'OPT-009' AS rule_code, 'USER' AS target_type, u.object_id AS provider_user_object_id,
+            h.sku_id, 1 AS seats, 'LOW' AS confidence, 'HIGH' AS risk,
+            jsonb_build_array(
+              jsonb_build_object('label', 'Current plan',
+                'value', COALESCE(s.sku_part_number, h.sku_id::text)),
+              jsonb_build_object('label', 'Smaller plan', 'value', p.to_name),
+              jsonb_build_object('label', 'Mail last used', 'value', act.exchange_last_activity::text),
+              jsonb_build_object('label', 'Teams last used', 'value',
+                COALESCE(act.teams_last_activity::text, 'Not in the report')),
+              jsonb_build_object('label', 'No activity in the window', 'value',
+                'OneDrive, SharePoint, Viva Engage, Skype'),
+              jsonb_build_object('label', 'Window', 'value', $3::text || ' days'),
+              jsonb_build_object('label', 'Report date', 'value', act.report_refresh_date::text))
+              AS evidence,
+            CASE WHEN h.inherited
+              THEN ARRAY['CHECK_WHAT_REPORTS_CANNOT_SEE', 'INHERITED_FROM_GROUP']
+              ELSE ARRAY['CHECK_WHAT_REPORTS_CANNOT_SEE'] END AS blocking_reasons,
+            u.sort_name AS sort_key
+     FROM held h
+     JOIN pairs p ON p.from_sku = h.sku_id
+     JOIN provider_users u ON u.sync_run_id = $1 AND u.object_id = h.user_object_id
+     JOIN user_activity_snapshots act
+       ON act.sync_run_id = u.sync_run_id AND act.user_object_id = u.object_id
+     LEFT JOIN tenant_skus s ON s.sync_run_id = $1 AND s.sku_id = h.sku_id
+     CROSS JOIN LATERAL (SELECT act.report_refresh_date - $3::int AS since) w
+     WHERE u.account_enabled IS TRUE
+       AND act.exchange_last_activity >= w.since
+       AND (act.onedrive_last_activity IS NULL OR act.onedrive_last_activity < w.since)
+       AND (act.sharepoint_last_activity IS NULL OR act.sharepoint_last_activity < w.since)
+       AND (act.yammer_last_activity IS NULL OR act.yammer_last_activity < w.since)
+       AND (act.skype_last_activity IS NULL OR act.skype_last_activity < w.since)
+       AND NOT u.object_id = ANY ($4::uuid[])`,
+    [
+      input.syncRunId,
+      USAGE_PAIRS_JSON,
+      input.mailOnlyDays,
+      excluded.filter((id): id is string => id !== null),
+    ],
+  );
+  return rows;
+}
+
 /**
  * OPT-008: where activity evidence is missing, say so explicitly instead of guessing (DON'T 09).
  * One result for the whole tenant: the reason, and how many licensed, enabled users it affects.
@@ -458,13 +543,19 @@ export async function runAssessment(
   input: AssessmentInput,
 ): Promise<{ runId: string; count: number }> {
   const gap = activityGap(input);
+  // Only with fresh, named activity: otherwise OPT-008 says why (DON'T 09).
+  const inactive = gap === null ? await inactiveUsers(client, input) : [];
+  const oversized = await oversizedPlans(client, input);
   const rows: RecommendationRow[] = [
     ...(await unassignedSeats(client, input)),
-    // Only with fresh, named activity: otherwise OPT-008 says why (DON'T 09).
-    ...(gap === null ? await inactiveUsers(client, input) : []),
+    ...inactive,
     ...(await disabledLicensed(client, input)),
     ...(await directAndInherited(client, input)),
-    ...(await oversizedPlans(client, input)),
+    ...oversized,
+    // Users OPT-002 or OPT-005 already flag are left out, so nobody is flagged twice for one plan.
+    ...(gap === null
+      ? await mailOnlyUsers(client, input, [...inactive, ...oversized].map(userOf))
+      : []),
     ...(await upcomingRenewals(client, input)),
     ...(await duplicateSubscriptions(client, input)),
     ...(await insufficientEvidence(client, input, gap)),
@@ -474,8 +565,8 @@ export async function runAssessment(
   await client.query(
     `INSERT INTO optimization_runs (id, organization_id, connection_id, sync_run_id,
        requested_by_user_id, inactive_days, activity_status, activity_report_date, rule_versions,
-       recommendation_count)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+       recommendation_count, mail_only_days)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       runId,
       input.organizationId,
@@ -487,6 +578,7 @@ export async function runAssessment(
       input.activityReportDate,
       JSON.stringify(RULE_VERSIONS),
       rows.length,
+      input.mailOnlyDays,
     ],
   );
   for (let i = 0; i < rows.length; i += INSERT_BATCH) {
@@ -516,6 +608,7 @@ export async function runAssessment(
     );
   }
   await estimateSavings(client, input, runId);
+  await estimateMailOnlySavings(client, input, runId);
   return { runId, count: rows.length };
 }
 
@@ -640,5 +733,52 @@ async function estimateSavings(client: pg.PoolClient, input: AssessmentInput, ru
      WHERE r.rule_code = 'OPT-005'
        AND r.provider_user_object_id IN (SELECT provider_user_object_id FROM inactive)`,
     [runId, input.syncRunId, input.organizationId, input.today, PAIRS_JSON],
+  );
+}
+
+/**
+ * OPT-009's possible saving (D20): the premium plan's price minus the smaller plan's, never below zero,
+ * and only when both have a price. Always `UNCONFIRMED`, with nothing realizable: the run's potential
+ * and realizable totals leave it out, and show it on its own line until someone confirms it.
+ */
+async function estimateMailOnlySavings(
+  client: pg.PoolClient,
+  input: AssessmentInput,
+  runId: string,
+) {
+  await client.query(
+    `WITH org AS (SELECT currency FROM organizations WHERE id = $2),
+     pairs AS (
+       SELECT * FROM jsonb_to_recordset($4::jsonb) AS p(from_sku uuid, to_sku uuid)
+     ),
+     priced AS (
+       SELECT r.id AS rec_id, p.from_sku, p.to_sku,
+              (SELECT pb.unit_price_monthly FROM price_book_entries pb, org
+               WHERE pb.organization_id = $2 AND pb.sku_id = p.from_sku
+                 AND pb.currency = org.currency AND pb.effective_from <= $3::date
+               ORDER BY pb.effective_from DESC LIMIT 1) AS from_price,
+              (SELECT pb.unit_price_monthly FROM price_book_entries pb, org
+               WHERE pb.organization_id = $2 AND pb.sku_id = p.to_sku
+                 AND pb.currency = org.currency AND pb.effective_from <= $3::date
+               ORDER BY pb.effective_from DESC LIMIT 1) AS to_price
+       FROM recommendations r
+       JOIN pairs p ON p.from_sku = r.sku_id
+       WHERE r.optimization_run_id = $1 AND r.rule_code = 'OPT-009'
+     )
+     INSERT INTO savings_estimates (recommendation_id, organization_id, currency,
+       potential_monthly, realizable_monthly, billing_realization, realization_date,
+       unpriced_licenses, basis)
+     SELECT rec_id, $2, org.currency,
+            CASE WHEN from_price IS NULL OR to_price IS NULL THEN NULL
+                 ELSE GREATEST(from_price - to_price, 0) END,
+            NULL, 'UNCONFIRMED', NULL,
+            (from_price IS NULL OR to_price IS NULL)::int,
+            jsonb_build_array(
+              jsonb_build_object('skuId', from_sku, 'licenses', 1,
+                'unitPriceMonthly', from_price::text),
+              jsonb_build_object('skuId', to_sku, 'licenses', -1,
+                'unitPriceMonthly', to_price::text))
+     FROM priced, org`,
+    [runId, input.organizationId, input.today, USAGE_PAIRS_JSON],
   );
 }
