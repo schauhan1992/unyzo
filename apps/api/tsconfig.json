@@ -16,6 +16,7 @@
     { "path": "../../packages/inventory" },
     { "path": "../../packages/optimization" },
     { "path": "../../packages/microsoft-graph" },
+    { "path": "../../packages/secrets" },
     { "path": "../../packages/tenancy" }
   ]
 }

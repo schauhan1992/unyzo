@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { InventorySyncEngine, purgeInactiveInventory } from '@unyzo/inventory';
 import { GraphClient } from '@unyzo/microsoft-graph';
 import { OutboxDispatcher } from '@unyzo/outbox';
+import { resolveSecrets, WORKER_SECRETS } from '@unyzo/secrets';
 import { assertRlsEnforceable } from '@unyzo/tenancy';
 import pg from 'pg';
 import { handlers } from './handlers.js';
@@ -15,8 +16,12 @@ function log(level: 'info' | 'error', message: string, fields: Record<string, un
   console.log(JSON.stringify({ level, time: new Date().toISOString(), message, ...fields }));
 }
 
+// Secrets come from Key Vault when deployed, the environment locally (ADR-023).
+// Production must use Key Vault: resolveSecrets refuses anything else.
+const env = await resolveSecrets(process.env, WORKER_SECRETS);
+
 function requireEnv(name: string): string {
-  const value = process.env[name];
+  const value = env[name];
   if (!value) throw new Error(`Missing required environment variable ${name}. See .env.example.`);
   return value;
 }
@@ -29,8 +34,8 @@ await assertRlsEnforceable(appPool);
 const dispatcher = new OutboxDispatcher({ workerPool, appPool, handlers });
 
 // Syncing needs the inventory app (ADR-009). Without it, sync runs simply wait in the queue.
-const clientId = process.env['MICROSOFT_INVENTORY_CLIENT_ID'];
-const clientSecret = process.env['MICROSOFT_INVENTORY_CLIENT_SECRET'];
+const clientId = env['MICROSOFT_INVENTORY_CLIENT_ID'];
+const clientSecret = env['MICROSOFT_INVENTORY_CLIENT_SECRET'];
 const sync =
   clientId && clientSecret
     ? new InventorySyncEngine({

@@ -2,6 +2,8 @@ import { z } from 'zod';
 
 const base = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  // Where secrets come from (ADR-023). Production must use Key Vault.
+  SECRETS_PROVIDER: z.enum(['env', 'keyvault']).default('env'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   DATABASE_URL: z.string().min(1),
   // Where Microsoft returns the browser after sign-in and consent. Production must use https.
@@ -46,6 +48,9 @@ export function loadConfig(env: Record<string, string | undefined>): ApiConfig {
   if (config.NODE_ENV === 'production') {
     if (config.AUTH_PROVIDER === 'dev') {
       throw new Error('Invalid API configuration: AUTH_PROVIDER=dev is not allowed in production');
+    }
+    if (config.SECRETS_PROVIDER !== 'keyvault') {
+      throw new Error('Invalid API configuration: production must read secrets from Key Vault');
     }
     if (!config.WEB_BASE_URL.startsWith('https://')) {
       throw new Error('Invalid API configuration: WEB_BASE_URL must use https in production');

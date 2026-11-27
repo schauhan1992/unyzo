@@ -11,6 +11,7 @@
     "@unyzo/inventory": "workspace:*",
     "@unyzo/microsoft-graph": "workspace:*",
     "@unyzo/outbox": "workspace:*",
+    "@unyzo/secrets": "workspace:*",
     "@unyzo/tenancy": "workspace:*",
     "pg": "^8.23.1"
   },

@@ -14,6 +14,7 @@
     { "path": "../packages/optimization" },
     { "path": "../packages/microsoft-graph" },
     { "path": "../packages/outbox" },
+    { "path": "../packages/secrets" },
     { "path": "../packages/tenancy" }
   ]
 }
