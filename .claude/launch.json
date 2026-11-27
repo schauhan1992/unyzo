@@ -6,6 +6,12 @@
       "runtimeExecutable": "corepack",
       "runtimeArgs": ["pnpm", "dev:web"],
       "port": 3100
+    },
+    {
+      "name": "site",
+      "runtimeExecutable": "corepack",
+      "runtimeArgs": ["pnpm", "dev:site"],
+      "port": 3300
     }
   ]
 }
