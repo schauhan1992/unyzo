@@ -10,8 +10,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "typecheck": "tsc -b tsconfig.json && pnpm --filter @unyzo/web typecheck",
-    "build": "tsc -b tsconfig.json && pnpm --filter @unyzo/web build",
+    "typecheck": "tsc -b tsconfig.json && pnpm --filter @unyzo/web --filter @unyzo/site typecheck",
+    "build": "tsc -b tsconfig.json && pnpm --filter @unyzo/web --filter @unyzo/site build",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
@@ -27,6 +27,7 @@
     "db:grant-platform-role": "pnpm --filter @unyzo/database grant-platform-role",
     "dev:api": "pnpm --filter @unyzo/api dev",
     "dev:web": "pnpm --filter @unyzo/web dev",
+    "dev:site": "pnpm --filter @unyzo/site dev",
     "dev:workers": "pnpm --filter @unyzo/workers dev"
   },
   "devDependencies": {

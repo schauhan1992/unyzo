@@ -22,6 +22,21 @@ import {
 } from '@/lib/optimization-actions';
 import { BLOCKING, REASONS, RULES, savingsText, STATUS, targetName } from '@/lib/rules';
 
+type Tone = 'accent' | 'success' | 'warning' | 'danger' | undefined;
+
+const STATUS_TONE: Record<Recommendation['status'], Tone> = {
+  NEW: 'accent',
+  REVIEW: 'warning',
+  APPROVED: 'success',
+  REJECTED: undefined,
+  APPLIED: 'success',
+};
+
+const LEVEL_TONE: Record<'confidence' | 'risk', Record<Recommendation['risk'], Tone>> = {
+  confidence: { HIGH: 'success', MEDIUM: 'accent', LOW: undefined },
+  risk: { HIGH: 'danger', MEDIUM: 'warning', LOW: 'success' },
+};
+
 const ERRORS: Record<string, string> = {
   NO_DATA: 'There is nothing to assess yet: wait for a sync to complete.',
   VERSION_CONFLICT: 'Someone else changed this first. Check it and try again.',
@@ -128,8 +143,17 @@ function RecommendationItem({
           : r.seats === 1
             ? 'license'
             : 'licenses'}{' '}
-        · confidence {r.confidence.toLowerCase()} · risk {r.risk.toLowerCase()} ·{' '}
-        <strong>{STATUS[r.status]}</strong>
+      </p>
+      <p className="inline-actions">
+        <span className="badge" data-tone={STATUS_TONE[r.status]}>
+          {STATUS[r.status]}
+        </span>
+        <span className="badge" data-tone={LEVEL_TONE.confidence[r.confidence]}>
+          Confidence {r.confidence.toLowerCase()}
+        </span>
+        <span className="badge" data-tone={LEVEL_TONE.risk[r.risk]}>
+          Risk {r.risk.toLowerCase()}
+        </span>
       </p>
       {r.statusNote ? <p className="muted">Note: {r.statusNote}</p> : null}
       <SavingsLine recommendation={r} />
@@ -215,18 +239,20 @@ export default async function OptimizePage({
         decide what to do.
       </p>
       {single(params.result) === 'reviewed' ? (
-        <Notice title="Saved">
+        <Notice title="Saved" tone="success">
           The recommendation’s status is updated. Nothing changed in Microsoft 365.
         </Notice>
       ) : null}
       {single(params.result) === 'signed-off' ? (
-        <Notice title="Signed off">
+        <Notice title="Signed off" tone="success">
           The assessment is signed off and its decisions are locked. Nothing changed in Microsoft
           365.
         </Notice>
       ) : null}
       {single(params.result) === 'policy-saved' ? (
-        <Notice title="Saved">The new threshold applies to the next assessment.</Notice>
+        <Notice title="Saved" tone="success">
+          The new threshold applies to the next assessment.
+        </Notice>
       ) : null}
       {error ? (
         <Notice title="That didn’t work" tone="warning">
