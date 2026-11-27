@@ -95,6 +95,12 @@ export default async function ReportPage(props: PageProps<'/optimize/[runId]/rep
                 <dt>Inactive after</dt>
                 <dd>{run.data.inactiveDays} days</dd>
               </div>
+              {run.data.mailOnlyDays ? (
+                <div>
+                  <dt>Mail-only window</dt>
+                  <dd>{run.data.mailOnlyDays} days</dd>
+                </div>
+              ) : null}
               <div>
                 <dt>Activity data</dt>
                 <dd>
@@ -139,6 +145,14 @@ export default async function ReportPage(props: PageProps<'/optimize/[runId]/rep
                 <li>
                   {run.data.savings.unknownTermsCount} recommendations without known terms, so
                   nothing realizable is claimed for them
+                </li>
+              ) : null}
+              {run.data.savings.unconfirmedCount > 0 ? (
+                <li>
+                  Not included above:{' '}
+                  {formatMoney(run.data.savings.unconfirmedMonthly, run.data.savings.currency)}{' '}
+                  possible from {run.data.savings.unconfirmedCount} mail-only users, only if someone
+                  confirms a smaller plan is enough
                 </li>
               ) : null}
               {run.data.savings.unpricedLicenses > 0 ? (

@@ -9,6 +9,7 @@ import {
   primaryConnection,
   type Connection,
   type CurrentOrganization,
+  type OptimizationPolicy,
   type OptimizationRun,
   type Recommendation,
 } from '@/lib/api';
@@ -176,7 +177,7 @@ export default async function OptimizePage({
   const [organization, connections, policy] = await Promise.all([
     apiRequest<CurrentOrganization>('/v1/organizations/current', { organizationId }),
     apiRequest<{ data: Connection[] }>('/v1/connections', { organizationId }),
-    apiRequest<{ inactiveDays: number; version: number | null }>('/v1/optimization-policy', {
+    apiRequest<OptimizationPolicy>('/v1/optimization-policy', {
       organizationId,
     }),
   ]);
@@ -247,11 +248,28 @@ export default async function OptimizePage({
                   <option value="90">90 days</option>
                 </select>
               </label>
+              <label>
+                Mail-only window (days)
+                <input
+                  type="number"
+                  name="mailOnlyDays"
+                  min={14}
+                  max={180}
+                  defaultValue={policy.data.mailOnlyDaysOverride ?? ''}
+                  placeholder={`Default: ${policy.data.platformMailOnlyDays}`}
+                />
+              </label>
               <button type="submit">Save</button>
             </form>
           ) : (
             <p>Users count as inactive after {policy.data.inactiveDays} days without activity.</p>
           )}
+          <p className="muted">
+            {RULES['OPT-009']?.title} looks at the last {policy.data.mailOnlyDays} days
+            {policy.data.mailOnlyDaysOverride === null
+              ? ', Unyzo’s default. Enter 14 to 180 days to use your own, or leave it empty.'
+              : `, your organization’s own setting (Unyzo’s default is ${policy.data.platformMailOnlyDays}). Clear it to use the default.`}
+          </p>
         </section>
       ) : (
         <FailureNotice result={policy} />
@@ -285,6 +303,7 @@ export default async function OptimizePage({
               <p className="freshness">
                 Assessment from <strong>{formatDate(run.createdAt)}</strong>, inactive after{' '}
                 {run.inactiveDays} days
+                {run.mailOnlyDays ? `, mail-only window ${run.mailOnlyDays} days` : ''}
                 {run.activity.reportDate ? `, activity as of ${run.activity.reportDate}` : ''}.
               </p>
               {run.recommendationCount === 0 ? null : (
@@ -312,6 +331,15 @@ export default async function OptimizePage({
                         {run.savings.unknownTermsCount === 1 ? 'recommendation' : 'recommendations'}{' '}
                         without known terms: enter them on the{' '}
                         <Link href="/subscriptions">Subscriptions</Link> page
+                      </li>
+                    ) : null}
+                    {run.savings.unconfirmedCount > 0 ? (
+                      <li>
+                        Not included above:{' '}
+                        {formatMoney(run.savings.unconfirmedMonthly, run.savings.currency)} possible
+                        from {run.savings.unconfirmedCount} mail-only{' '}
+                        {run.savings.unconfirmedCount === 1 ? 'user' : 'users'}, only if someone
+                        confirms a smaller plan is enough
                       </li>
                     ) : null}
                     {run.savings.unpricedLicenses > 0 ? (

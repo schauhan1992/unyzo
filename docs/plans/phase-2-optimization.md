@@ -3,8 +3,9 @@
 - **Status:** Decisions D9 to D12 confirmed by the owner on 2026-11-09, as recommended (section 6).
   Slices 1 (activity, ADR-014), 2 (subscriptions, terms and prices, ADR-015), 3 (the rule engine with
   OPT-001 to 004 and 008, ADR-016), 4 (savings estimates and the review workflow, ADR-020) and 5
-  (oversized plans, renewals and the signed-off report, ADR-021) are built. Slice 6 (the live session)
-  is deferred to the first pilot (owner decision, 2026-11-13).
+  (oversized plans, renewals and the signed-off report, ADR-021) are built, and so is the usage-profile
+  rule OPT-009 (ADR-022, section 8). Slice 6 (the live session) is deferred to the first pilot
+  (owner decision, 2026-11-13).
 - **Date:** 2026-11-09
 - **PRD scope:** UNY-021 to UNY-030 (section 10, Phase 2), with sections 5 (commercial and optimization
   tables), 6.2, 7, 7.1 and 9, DO 16 to 18, DON'T 06 to 10 and 16, and AT-009 to AT-012
@@ -190,3 +191,53 @@ confidence, no money: merging them depends on co-termination and pricing that Un
 | D14 | Record renewal decisions?             | **Yes**, as a version-guarded, audited record. Unyzo doesn't act on it                       |
 | D15 | Report format                         | **A printable page plus CSV.** A server-made PDF needs a headless browser, so it comes later |
 | D16 | When can an assessment be signed off? | **Only once every recommendation is decided,** then its decisions are locked                 |
+
+## 8. Usage-profile rule design
+
+Built as designed below; ADR-022 has the details.
+
+Approved in principle by the owner on 2026-11-13 ("yes add the usage-profile rule after slice 5"). A
+conversation starter for partners: people on a premium plan who, as far as the usage report shows,
+only use email. Separate from OPT-005, which needs premium features switched off. **Review only, and
+never counted as a saving until someone confirms it.** Nothing changes in Microsoft 365.
+
+### What it looks at
+
+The usage report Unyzo already reads (`getOffice365ActiveUserDetail`, 180 days) gives each user's last
+activity in mail, OneDrive, SharePoint, Teams, Viva Engage and Skype. It can't see desktop Office apps,
+Defender, Intune, Conditional Access, retention or legal hold.
+
+### Proposed rule: OPT-009, premium plan used only for mail
+
+- **Who:** enabled users on a premium plan (Microsoft 365 E3 or E5, Office 365 E3 or E5, Microsoft 365
+  Business Standard or Premium) whose report row is fresh and named, as for OPT-002.
+- **Mail-only:** mail activity within the rule's own window, and no OneDrive, SharePoint, Viva Engage or
+  Skype activity in it. Teams activity is allowed ("mail plus Teams").
+- **The window (D18):** any whole number of days from 14 to 180, default 90. Unyzo's operators set a
+  platform default (`platform.feature.manage`), and each organization's admin can override it on the
+  Optimize settings (`optimization.run`). Both changes are version-guarded and audited, and an
+  assessment records the window it used.
+- **Left alone:** inactive users (OPT-002 covers them), disabled accounts (OPT-003), users OPT-005
+  already flags, and everyone when activity evidence is missing (OPT-008 says why).
+- **Suggestion:** Business Standard or Premium to **Business Basic**; the enterprise plans to
+  **Office 365 E1**. Both keep mail and Teams, and drop desktop Office apps.
+- **Low confidence, high risk,** with a check listing what the report can't see: desktop Office apps,
+  Defender, Intune, Conditional Access, retention and legal hold.
+
+### Money
+
+The price difference is shown on each recommendation as a **possible saving, needing confirmation**.
+It never enters the realizable totals, and the assessment shows it as its own line, so the headline
+figures don't change. A new realization value, `UNCONFIRMED`, marks it.
+
+### Decisions for the owner
+
+| #   | Decision                           | Confirmed by the owner on 2026-11-27                                                               |
+| --- | ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| D17 | Rule code and name                 | **OPT-009, "Premium plan used only for mail"**                                                     |
+| D18 | Which window counts as "only mail" | **Its own setting, 14 to 180 days (default 90):** a platform default, overridable per organization |
+| D19 | Smaller plan suggested             | **Business Basic** for Business plans, **Office 365 E1** for enterprise plans                      |
+| D20 | How the money is shown             | **A separate "needs confirmation" line,** never in potential or realizable totals                  |
+
+Reading Microsoft's separate Microsoft 365 Apps usage report (same permission) would show desktop app
+use and could raise confidence later. It isn't part of this rule.

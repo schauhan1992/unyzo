@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createApp, loadConfig } from '@unyzo/api';
+import { grantPlatformRole } from '@unyzo/database';
 import {
   InventorySyncEngine,
   purgeInactiveInventory,
@@ -2143,14 +2144,27 @@ async function assessedTenant(setup: Setup) {
     user(oid(9), 'Ida Recent', [{ skuId: E3 }]),
   ]);
   microsoft.setActivity(setup.tenantId, [
-    { userPrincipalName: 'ann.active@contoso.example', exchange: beforeReport(5) },
+    // Ann, Fay and Ida use OneDrive too, so OPT-009 (mail only) leaves them alone.
+    {
+      userPrincipalName: 'ann.active@contoso.example',
+      exchange: beforeReport(5),
+      oneDrive: beforeReport(6),
+    },
     { userPrincipalName: 'bob.idle@contoso.example', exchange: beforeReport(120) },
     { userPrincipalName: 'cy.group@contoso.example' },
     { userPrincipalName: 'dee.disabled@contoso.example', exchange: beforeReport(150) },
     { userPrincipalName: 'eve.disabled.active@contoso.example', teams: beforeReport(3) },
-    { userPrincipalName: 'fay.both@contoso.example', exchange: beforeReport(1) },
+    {
+      userPrincipalName: 'fay.both@contoso.example',
+      exchange: beforeReport(1),
+      oneDrive: beforeReport(1),
+    },
     { userPrincipalName: 'hal.unlicensed@contoso.example' },
-    { userPrincipalName: 'ida.recent@contoso.example', exchange: beforeReport(45) },
+    {
+      userPrincipalName: 'ida.recent@contoso.example',
+      exchange: beforeReport(45),
+      oneDrive: beforeReport(45),
+    },
   ]);
   expect((await engine().runOnce()).outcomes).toEqual(['complete']);
 }
@@ -2261,6 +2275,9 @@ describe('the optimization engine (ADR-016)', () => {
       (await api().get('/v1/optimization-policy').set(headers(setup)).expect(200)).body,
     ).toEqual({
       inactiveDays: 90,
+      mailOnlyDays: 90,
+      mailOnlyDaysOverride: null,
+      platformMailOnlyDays: 90,
       version: null,
     });
     const saved = await api()
@@ -2268,7 +2285,14 @@ describe('the optimization engine (ADR-016)', () => {
       .set(headers(setup))
       .send({ inactiveDays: 30, version: null })
       .expect(200);
-    expect(saved.body).toEqual({ inactiveDays: 30, version: 1 });
+    // The OPT-009 window, left out of the request, stays the platform default.
+    expect(saved.body).toEqual({
+      inactiveDays: 30,
+      mailOnlyDays: 90,
+      mailOnlyDaysOverride: null,
+      platformMailOnlyDays: 90,
+      version: 1,
+    });
     await api()
       .put('/v1/optimization-policy')
       .set(headers(setup))
@@ -2496,6 +2520,8 @@ describe('savings estimates (ADR-020)', () => {
       realizableAtRenewalMonthly: '0',
       unknownTermsCount: 5,
       unpricedLicenses: 0,
+      unconfirmedMonthly: '0',
+      unconfirmedCount: 0,
     });
     const found = await estimates(setup, run.body.id);
     expect(found).toEqual([
@@ -2623,6 +2649,8 @@ describe('savings estimates (ADR-020)', () => {
       realizableAtRenewalMonthly: '0',
       unknownTermsCount: 0,
       unpricedLicenses: 8,
+      unconfirmedMonthly: '0',
+      unconfirmedCount: 0,
     });
     expect((await estimates(setup, run.body.id))[0]).toMatchObject({
       potential: null,
@@ -2817,7 +2845,12 @@ async function oversizedTenant(setup: Setup) {
   ]);
   microsoft.setActivity(setup.tenantId, [
     ...['pat.premium.off', 'quin.phone.on', 'rae.unknown.on', 'sam.split', 'tia.group.off'].map(
-      (name) => ({ userPrincipalName: `${name}@contoso.example`, exchange: beforeReport(2) }),
+      (name) => ({
+        userPrincipalName: `${name}@contoso.example`,
+        exchange: beforeReport(2),
+        // Not mail-only, so OPT-009 leaves OPT-005's cases alone.
+        oneDrive: beforeReport(2),
+      }),
     ),
     { userPrincipalName: 'uma.disabled@contoso.example', exchange: beforeReport(200) },
     { userPrincipalName: 'vic.idle.off@contoso.example', exchange: beforeReport(120) },
@@ -3252,5 +3285,283 @@ describe('sign-off and the report export (ADR-021, D15, D16)', () => {
       .get(`/v1/optimization-runs/${run.body.id}/exports/recommendations`)
       .set(headers(other))
       .expect(404);
+  });
+});
+
+// OPT-009 (ADR-022): premium plans used only for mail.
+
+const BUSINESS_PREMIUM = 'cbdc14ab-d96c-4c30-b9f4-6ada7cdc1d46';
+const OFFICE_E1 = '18181a46-0d4e-45cd-891e-60aabd171b4e';
+
+/**
+ * Users on premium plans with different usage. With the default 90-day window: Mo, Tess, Old Files
+ * and Gail are mail-only. Fin uses OneDrive, Dora is disabled, Ivy is inactive and Val has no premium
+ * plan.
+ */
+async function mailOnlyTenant(setup: Setup) {
+  await isolateRuns(setup);
+  microsoft.setSkus(setup.tenantId, [
+    sku(E3, 'ENTERPRISEPACK', { enabled: 7, consumed: 7 }),
+    sku(BUSINESS_PREMIUM, 'SPB', { enabled: 1, consumed: 1 }),
+    sku(VISIO, 'VISIOCLIENT', { enabled: 1, consumed: 1 }),
+  ]);
+  microsoft.setUsers(setup.tenantId, [
+    user(oid(1), 'Mo Mail Only', [{ skuId: E3 }]),
+    user(oid(2), 'Tess Teams Too', [{ skuId: BUSINESS_PREMIUM }]),
+    user(oid(3), 'Fin Files', [{ skuId: E3 }]),
+    user(oid(4), 'Old Files', [{ skuId: E3 }]),
+    user(oid(5), 'Gail Group', [{ skuId: E3, group: GROUP }]),
+    user(oid(6), 'Dora Disabled', [{ skuId: E3 }], false),
+    user(oid(7), 'Ivy Idle', [{ skuId: E3 }]),
+    user(oid(8), 'Val Visio', [{ skuId: VISIO }]),
+    user(oid(9), 'Mel Older Mail', [{ skuId: E3 }]),
+  ]);
+  microsoft.setActivity(setup.tenantId, [
+    { userPrincipalName: 'mo.mail.only@contoso.example', exchange: beforeReport(3) },
+    {
+      userPrincipalName: 'tess.teams.too@contoso.example',
+      exchange: beforeReport(2),
+      teams: beforeReport(1),
+    },
+    {
+      userPrincipalName: 'fin.files@contoso.example',
+      exchange: beforeReport(2),
+      oneDrive: beforeReport(10),
+    },
+    // SharePoint 120 days ago: outside a 90-day window, inside a 150-day one.
+    {
+      userPrincipalName: 'old.files@contoso.example',
+      exchange: beforeReport(2),
+      sharePoint: beforeReport(120),
+    },
+    { userPrincipalName: 'gail.group@contoso.example', exchange: beforeReport(5) },
+    { userPrincipalName: 'dora.disabled@contoso.example', exchange: beforeReport(2) },
+    { userPrincipalName: 'ivy.idle@contoso.example', exchange: beforeReport(120) },
+    { userPrincipalName: 'val.visio@contoso.example', exchange: beforeReport(2) },
+    { userPrincipalName: 'mel.older.mail@contoso.example', exchange: beforeReport(45) },
+  ]);
+  expect((await engine().runOnce()).outcomes).toEqual(['complete']);
+}
+
+const policyOf = (setup: Setup) => api().get('/v1/optimization-policy').set(headers(setup));
+const putPolicy = (setup: Setup, body: Record<string, unknown>) =>
+  api().put('/v1/optimization-policy').set(headers(setup)).send(body);
+
+describe('OPT-009: premium plans used only for mail (ADR-022)', () => {
+  it('flags mail-only users on premium plans, and leaves alone what other rules cover', async () => {
+    const setup = await connected();
+    await mailOnlyTenant(setup);
+    const run = await startRun(setup).expect(201);
+    expect(run.body).toMatchObject({ mailOnlyDays: 90, ruleVersions: { 'OPT-009': 1 } });
+    const found = await allRecommendations(setup, run.body.id);
+    expect(found.filter((r) => r.ruleCode === 'OPT-009').map(brief)).toEqual([
+      ['OPT-009', 'Gail Group'],
+      ['OPT-009', 'Mel Older Mail'],
+      ['OPT-009', 'Mo Mail Only'],
+      ['OPT-009', 'Old Files'],
+      ['OPT-009', 'Tess Teams Too'],
+    ]);
+    // Dora and Ivy are their own rules' cases.
+    expect(found.filter((r) => r.ruleCode !== 'OPT-009').map(brief)).toEqual([
+      ['OPT-002', 'Ivy Idle'],
+      ['OPT-003', 'Dora Disabled'],
+    ]);
+    const mo = found.find((r) => r.user?.displayName === 'Mo Mail Only') as Recommendation;
+    expect(mo).toMatchObject({
+      confidence: 'LOW',
+      risk: 'HIGH',
+      seats: 1,
+      sku: { skuPartNumber: 'ENTERPRISEPACK' },
+      blockingReasons: ['CHECK_WHAT_REPORTS_CANNOT_SEE'],
+    });
+    expect(mo.evidence).toEqual([
+      { label: 'Current plan', value: 'ENTERPRISEPACK' },
+      { label: 'Smaller plan', value: 'Office 365 E1' },
+      { label: 'Mail last used', value: beforeReport(3) },
+      { label: 'Teams last used', value: 'Not in the report' },
+      { label: 'No activity in the window', value: 'OneDrive, SharePoint, Viva Engage, Skype' },
+      { label: 'Window', value: '90 days' },
+      { label: 'Report date', value: microsoft.reportRefreshDate },
+    ]);
+    const tess = found.find((r) => r.user?.displayName === 'Tess Teams Too') as Recommendation;
+    expect(tess.evidence).toContainEqual({
+      label: 'Smaller plan',
+      value: 'Microsoft 365 Business Basic',
+    });
+    const gail = found.find((r) => r.user?.displayName === 'Gail Group') as Recommendation;
+    expect(gail.blockingReasons).toEqual(['CHECK_WHAT_REPORTS_CANNOT_SEE', 'INHERITED_FROM_GROUP']);
+
+    // A usage report more than a week old can't show who only uses mail (DON'T 09).
+    await fixtures.admin.query(
+      `UPDATE sync_runs SET activity_report_date = current_date - 30
+       WHERE connection_id = $1 AND status = 'COMPLETE'`,
+      [setup.connectionId],
+    );
+    const stale = await startRun(setup).expect(201);
+    const rules = stale.body.rules.map((r: { ruleCode: string }) => r.ruleCode);
+    expect(rules).not.toContain('OPT-009');
+    expect(rules).toContain('OPT-008');
+  });
+
+  it('shows a possible saving needing confirmation, never in the headline totals', async () => {
+    const setup = await connected();
+    await mailOnlyTenant(setup);
+    await addPrice(setup, {
+      skuId: E3,
+      unitPriceMonthly: '2000',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    await addPrice(setup, {
+      skuId: OFFICE_E1,
+      unitPriceMonthly: '800.5',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    await addPrice(setup, {
+      skuId: BUSINESS_PREMIUM,
+      unitPriceMonthly: '1800',
+      effectiveFrom: '2026-01-01',
+    }).expect(201);
+    const run = await startRun(setup).expect(201);
+    const byName = Object.fromEntries(
+      ((await allRecommendations(setup, run.body.id)) as (Recommendation & Estimate)[]).map((r) => [
+        `${r.ruleCode} ${r.user?.displayName}`,
+        [r.potentialMonthly, r.realizableMonthly, r.billingRealization, r.unpricedLicenses],
+      ]),
+    );
+    expect(byName).toMatchObject({
+      'OPT-009 Mo Mail Only': ['1199.5000', null, 'UNCONFIRMED', 0],
+      // Business Basic has no price: unknown, never guessed.
+      'OPT-009 Tess Teams Too': [null, null, 'UNCONFIRMED', 1],
+    });
+    // The headline is only Ivy and Dora (OPT-002, OPT-003). OPT-009 is its own line.
+    expect(run.body.savings).toMatchObject({
+      potentialMonthly: '4000.0000',
+      unpricedLicenses: 0,
+      unconfirmedMonthly: '4798.0000',
+      unconfirmedCount: 5,
+    });
+
+    // A smaller plan that costs more saves nothing: never a negative amount.
+    await addPrice(setup, {
+      skuId: OFFICE_E1,
+      unitPriceMonthly: '2500',
+      effectiveFrom: '2026-02-01',
+    }).expect(201);
+    const dearer = await startRun(setup).expect(201);
+    const mo = (
+      (await allRecommendations(setup, dearer.body.id, '?ruleCode=OPT-009')) as (Recommendation &
+        Estimate)[]
+    ).find((r) => r.user?.displayName === 'Mo Mail Only');
+    expect(mo?.potentialMonthly).toBe('0.0000');
+  });
+
+  it('uses the organization’s own window when set, else the platform default', async () => {
+    const setup = await connected();
+    await mailOnlyTenant(setup);
+    const policy = (await policyOf(setup).expect(200)).body;
+    expect(policy).toMatchObject({ mailOnlyDays: 90, mailOnlyDaysOverride: null });
+
+    // 150 days: Old Files' SharePoint use 120 days ago now counts.
+    const saved = await putPolicy(setup, {
+      inactiveDays: 90,
+      mailOnlyDaysOverride: 150,
+      version: null,
+    }).expect(200);
+    expect(saved.body).toMatchObject({ mailOnlyDays: 150, mailOnlyDaysOverride: 150, version: 1 });
+    await putPolicy(setup, { inactiveDays: 90, mailOnlyDaysOverride: 13, version: 1 }).expect(400);
+    await putPolicy(setup, { inactiveDays: 90, mailOnlyDaysOverride: 181, version: 1 }).expect(400);
+    const wider = await startRun(setup).expect(201);
+    expect(wider.body.mailOnlyDays).toBe(150);
+    const names = (await allRecommendations(setup, wider.body.id, '?ruleCode=OPT-009')).map(
+      (r) => r.user?.displayName,
+    );
+    expect(names).toEqual(['Gail Group', 'Mel Older Mail', 'Mo Mail Only', 'Tess Teams Too']);
+
+    // 30 days: Mel's mail, 45 days ago, is outside the window.
+    await putPolicy(setup, { inactiveDays: 90, mailOnlyDaysOverride: 30, version: 1 }).expect(200);
+    const narrow = await startRun(setup).expect(201);
+    expect(
+      (await allRecommendations(setup, narrow.body.id, '?ruleCode=OPT-009')).map(
+        (r) => r.user?.displayName,
+      ),
+    ).toEqual(['Gail Group', 'Mo Mail Only', 'Old Files', 'Tess Teams Too']);
+    const { rows } = await fixtures.admin.query<{ metadata: Record<string, unknown> }>(
+      `SELECT metadata FROM audit_events
+       WHERE organization_id = $1 AND action = 'optimization.policy_updated'
+       ORDER BY occurred_at, id`,
+      [setup.organizationId],
+    );
+    expect(rows.map((r) => r.metadata)).toEqual([
+      expect.objectContaining({ mailOnlyDaysOverride: 150, previousMailOnlyDaysOverride: null }),
+      expect.objectContaining({ mailOnlyDaysOverride: 30, previousMailOnlyDaysOverride: 150 }),
+    ]);
+
+    // Back to the platform default.
+    const reset = await putPolicy(setup, {
+      inactiveDays: 90,
+      mailOnlyDaysOverride: null,
+      version: 2,
+    }).expect(200);
+    expect(reset.body).toMatchObject({ mailOnlyDays: 90, mailOnlyDaysOverride: null });
+  });
+
+  it('lets only Unyzo’s operators change the platform default, audited', async () => {
+    const setup = await connected();
+    await mailOnlyTenant(setup);
+    const operator = await fixtures.user('Platform operator');
+    await grantPlatformRole(testEnv.adminDatabaseUrl, {
+      userId: operator.id,
+      roleCode: 'platform_admin',
+      operator: 'test',
+    });
+    const { token } = await app.get(SessionsService).create(operator.id, {
+      issuer: 'urn:unyzo:dev',
+      subject: operator.subject,
+    });
+    const asOperator = { authorization: `Bearer ${token}` };
+    const settings = (
+      await api().get('/v1/platform/optimization-settings').set(asOperator).expect(200)
+    ).body;
+    expect(settings).toMatchObject({ mailOnlyDays: 90 });
+
+    // An organization owner isn't a platform operator.
+    await api()
+      .put('/v1/platform/optimization-settings')
+      .set(headers(setup))
+      .send({ mailOnlyDays: 30, version: settings.version })
+      .expect(403);
+
+    try {
+      const changed = await api()
+        .put('/v1/platform/optimization-settings')
+        .set(asOperator)
+        .send({ mailOnlyDays: 30, version: settings.version })
+        .expect(200);
+      expect(changed.body).toMatchObject({ mailOnlyDays: 30, version: settings.version + 1 });
+      await api()
+        .put('/v1/platform/optimization-settings')
+        .set(asOperator)
+        .send({ mailOnlyDays: 60, version: settings.version })
+        .expect(409);
+
+      // An organization without its own window follows the new default.
+      expect((await policyOf(setup).expect(200)).body).toMatchObject({
+        mailOnlyDays: 30,
+        platformMailOnlyDays: 30,
+      });
+      const run = await startRun(setup).expect(201);
+      expect(run.body.mailOnlyDays).toBe(30);
+      const { rows } = await fixtures.admin.query<{ metadata: unknown }>(
+        `SELECT metadata FROM platform_audit_events
+         WHERE action = 'platform.optimization_settings.changed' AND actor_user_id = $1`,
+        [operator.id],
+      );
+      expect(rows).toEqual([
+        { metadata: { mailOnlyDays: 30, previousMailOnlyDays: 90, version: settings.version + 1 } },
+      ]);
+    } finally {
+      // The default is shared by every test: put it back.
+      await fixtures.admin.query('UPDATE platform_optimization_settings SET mail_only_days = 90');
+    }
   });
 });

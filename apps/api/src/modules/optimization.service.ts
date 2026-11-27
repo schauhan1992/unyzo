@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { recordAllowed } from '@unyzo/auditing';
-import { runAssessment } from '@unyzo/optimization';
+import { MAIL_ONLY_DAYS, runAssessment } from '@unyzo/optimization';
 import { isUuid, withTenantTransaction, type TrustedTenantContext } from '@unyzo/tenancy';
 import type pg from 'pg';
 import { csvRow, exportFileName, UTF8_BOM, type CsvSink } from '../http/csv.js';
@@ -71,6 +71,7 @@ interface RunRow {
   activity_report_date: string | null;
   rule_versions: Record<string, number>;
   recommendation_count: number;
+  mail_only_days: number | null;
   signed_off_at: Date | null;
   signed_off_by_user_id: string | null;
   signed_off_by_name: string | null;
@@ -89,7 +90,7 @@ interface SignOffTotals {
 
 const RUN_COLUMNS = `r.id, r.connection_id, r.sync_run_id, r.created_at, r.inactive_days,
   r.activity_status, r.activity_report_date::text AS activity_report_date, r.rule_versions,
-  r.recommendation_count, r.signed_off_at, r.signed_off_by_user_id, r.sign_off_totals,
+  r.recommendation_count, r.mail_only_days, r.signed_off_at, r.signed_off_by_user_id, r.sign_off_totals,
   (SELECT display_name FROM users WHERE id = r.signed_off_by_user_id) AS signed_off_by_name`;
 
 /** Assessments and their recommendations (ADR-016). Nothing here changes Microsoft 365. */
@@ -129,6 +130,7 @@ export class OptimizationService {
         syncRunId: connection.sync_run_id,
         requestedByUserId: tenant.userId,
         inactiveDays: policy.inactiveDays,
+        mailOnlyDays: policy.mailOnlyDays,
         activityStatus: connection.activity_status,
         activityReportDate: connection.activity_report_date,
         today: connection.today,
@@ -143,6 +145,7 @@ export class OptimizationService {
           connectionId,
           syncRunId: connection.sync_run_id,
           inactiveDays: policy.inactiveDays,
+          mailOnlyDays: policy.mailOnlyDays,
           recommendations: summary.recommendationCount,
         },
       });
@@ -434,15 +437,23 @@ export class OptimizationService {
     );
   }
 
-  /** Changes the threshold, guarded by the version read: null for the first change. Audited. */
+  /**
+   * Changes the inactivity threshold and, when given, the organization's own OPT-009 window (null goes
+   * back to the platform default). Guarded by the version read: null for the first change. Audited.
+   */
   setPolicy(
     tenant: TrustedTenantContext,
-    input: { inactiveDays: InactiveDays; version: number | null },
+    input: {
+      inactiveDays: InactiveDays;
+      mailOnlyDaysOverride?: number | null | undefined;
+      version: number | null;
+    },
     correlationId: string,
   ) {
     return withTenantTransaction(this.pool, tenant, async (db, client) => {
-      const { rows } = await client.query<{ inactive_days: InactiveDays; version: number }>(
-        'SELECT inactive_days, version FROM optimization_policies WHERE organization_id = $1 FOR UPDATE',
+      const { rows } = await client.query<PolicyRow>(
+        `SELECT inactive_days, mail_only_days, version FROM optimization_policies
+         WHERE organization_id = $1 FOR UPDATE`,
         [tenant.organizationId],
       );
       const before = rows[0];
@@ -453,18 +464,24 @@ export class OptimizationService {
           'Someone else changed this first. Reload it, then save again.',
         );
       }
+      // Left out of the request: keep what's there.
+      const override =
+        input.mailOnlyDaysOverride === undefined
+          ? (before?.mail_only_days ?? null)
+          : input.mailOnlyDaysOverride;
       const { rows: saved } = before
-        ? await client.query<{ inactive_days: InactiveDays; version: number }>(
+        ? await client.query<PolicyRow>(
             `UPDATE optimization_policies
-             SET inactive_days = $2, version = version + 1, updated_by_user_id = $3,
-                 updated_at = now()
-             WHERE organization_id = $1 RETURNING inactive_days, version`,
-            [tenant.organizationId, input.inactiveDays, tenant.userId],
+             SET inactive_days = $2, mail_only_days = $3, version = version + 1,
+                 updated_by_user_id = $4, updated_at = now()
+             WHERE organization_id = $1 RETURNING inactive_days, mail_only_days, version`,
+            [tenant.organizationId, input.inactiveDays, override, tenant.userId],
           )
-        : await client.query<{ inactive_days: InactiveDays; version: number }>(
-            `INSERT INTO optimization_policies (organization_id, inactive_days, updated_by_user_id)
-             VALUES ($1, $2, $3) RETURNING inactive_days, version`,
-            [tenant.organizationId, input.inactiveDays, tenant.userId],
+        : await client.query<PolicyRow>(
+            `INSERT INTO optimization_policies (organization_id, inactive_days, mail_only_days,
+               updated_by_user_id)
+             VALUES ($1, $2, $3, $4) RETURNING inactive_days, mail_only_days, version`,
+            [tenant.organizationId, input.inactiveDays, override, tenant.userId],
           );
       const after = saved[0];
       if (!after) throw new Error('Optimization policy was not saved');
@@ -476,21 +493,35 @@ export class OptimizationService {
         metadata: {
           inactiveDays: after.inactive_days,
           previousInactiveDays: before?.inactive_days ?? DEFAULT_INACTIVE_DAYS,
+          mailOnlyDaysOverride: after.mail_only_days,
+          previousMailOnlyDaysOverride: before?.mail_only_days ?? null,
           version: after.version,
         },
       });
-      return { inactiveDays: after.inactive_days, version: after.version };
+      return this.readPolicy(client, tenant.organizationId);
     });
   }
 
+  /**
+   * The organization's policy, with OPT-009's window as used (D18): the organization's own number if
+   * it set one, otherwise the platform default.
+   */
   private async readPolicy(client: pg.PoolClient, organizationId: string) {
-    const { rows } = await client.query<{ inactive_days: InactiveDays; version: number }>(
-      'SELECT inactive_days, version FROM optimization_policies WHERE organization_id = $1',
+    const { rows } = await client.query<PolicyRow & { platform_mail_only_days: number | null }>(
+      `SELECT p.inactive_days, p.mail_only_days, p.version,
+              (SELECT mail_only_days FROM platform_optimization_settings) AS platform_mail_only_days
+       FROM (SELECT 1) one
+       LEFT JOIN optimization_policies p ON p.organization_id = $1`,
       [organizationId],
     );
+    const row = rows[0];
+    const platform = row?.platform_mail_only_days ?? MAIL_ONLY_DAYS.default;
     return {
-      inactiveDays: rows[0]?.inactive_days ?? DEFAULT_INACTIVE_DAYS,
-      version: rows[0]?.version ?? null,
+      inactiveDays: row?.inactive_days ?? DEFAULT_INACTIVE_DAYS,
+      mailOnlyDays: row?.mail_only_days ?? platform,
+      mailOnlyDaysOverride: row?.mail_only_days ?? null,
+      platformMailOnlyDays: platform,
+      version: row?.version ?? null,
     };
   }
 
@@ -520,16 +551,25 @@ export class OptimizationService {
       at_renewal: string;
       unknown: number;
       unpriced: number;
+      unconfirmed: string;
+      unconfirmed_count: number;
     }>(
       `SELECT o.currency,
-              COALESCE(sum(se.potential_monthly), 0)::text AS potential,
+              -- OPT-009 (D20): its own line, never in the potential or realizable totals.
+              COALESCE(sum(se.potential_monthly)
+                FILTER (WHERE se.billing_realization <> 'UNCONFIRMED'), 0)::text AS potential,
               COALESCE(sum(se.realizable_monthly)
                 FILTER (WHERE se.billing_realization = 'NOW'), 0)::text AS now,
               COALESCE(sum(se.realizable_monthly)
                 FILTER (WHERE se.billing_realization = 'AT_RENEWAL'), 0)::text AS at_renewal,
               count(se.recommendation_id)
                 FILTER (WHERE se.billing_realization = 'UNKNOWN')::int AS unknown,
-              COALESCE(sum(se.unpriced_licenses), 0)::int AS unpriced
+              COALESCE(sum(se.unpriced_licenses)
+                FILTER (WHERE se.billing_realization <> 'UNCONFIRMED'), 0)::int AS unpriced,
+              COALESCE(sum(se.potential_monthly)
+                FILTER (WHERE se.billing_realization = 'UNCONFIRMED'), 0)::text AS unconfirmed,
+              count(se.recommendation_id)
+                FILTER (WHERE se.billing_realization = 'UNCONFIRMED')::int AS unconfirmed_count
        FROM optimization_runs r
        JOIN organizations o ON o.id = r.organization_id
        LEFT JOIN recommendations rec ON rec.optimization_run_id = r.id
@@ -551,6 +591,7 @@ export class OptimizationService {
       sourceSnapshotId: run.sync_run_id,
       createdAt: run.created_at,
       inactiveDays: run.inactive_days,
+      mailOnlyDays: run.mail_only_days,
       activity: { status: run.activity_status, reportDate: run.activity_report_date },
       ruleVersions: run.rule_versions,
       recommendationCount: run.recommendation_count,
@@ -562,6 +603,8 @@ export class OptimizationService {
         realizableAtRenewalMonthly: total.at_renewal,
         unknownTermsCount: total.unknown,
         unpricedLicenses: total.unpriced,
+        unconfirmedMonthly: total.unconfirmed,
+        unconfirmedCount: total.unconfirmed_count,
       },
       undecidedCount: undecided[0]?.count ?? 0,
       signOff:
@@ -576,6 +619,12 @@ export class OptimizationService {
           : null,
     };
   }
+}
+
+interface PolicyRow {
+  inactive_days: InactiveDays;
+  mail_only_days: number | null;
+  version: number;
 }
 
 interface RecommendationRow {
@@ -595,7 +644,7 @@ interface RecommendationRow {
   status_changed_at: Date | null;
   potential_monthly: string | null;
   realizable_monthly: string | null;
-  billing_realization: 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN' | null;
+  billing_realization: 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN' | 'UNCONFIRMED' | null;
   realization_date: string | null;
   unpriced_licenses: number;
   evidence: { label: string; value: string }[];

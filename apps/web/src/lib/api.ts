@@ -367,6 +367,8 @@ export interface OptimizationRun {
   sourceSnapshotId: string;
   createdAt: string;
   inactiveDays: number;
+  // OPT-009's window as used. Null for assessments from before OPT-009.
+  mailOnlyDays: number | null;
   activity: { status: string | null; reportDate: string | null };
   ruleVersions: Record<string, number>;
   recommendationCount: number;
@@ -378,6 +380,9 @@ export interface OptimizationRun {
     realizableAtRenewalMonthly: string;
     unknownTermsCount: number;
     unpricedLicenses: number;
+    // OPT-009 (D20): possible savings needing confirmation, never in the figures above.
+    unconfirmedMonthly: string;
+    unconfirmedCount: number;
   };
   // Recommendations still New or In review: sign-off needs none (D16).
   undecidedCount: number;
@@ -411,11 +416,28 @@ export interface Recommendation {
   potentialMonthly: string | null;
   realizableMonthly: string | null;
   currency: string;
-  billingRealization: 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN' | null;
+  billingRealization: 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN' | 'UNCONFIRMED' | null;
   realizationDate: string | null;
   unpricedLicenses: number;
   evidence: { label: string; value: string }[];
   blockingReasons: string[];
+}
+
+/** The organization's optimization settings (ADR-016, ADR-022). */
+export interface OptimizationPolicy {
+  inactiveDays: number;
+  // OPT-009's window as the next assessment will use it.
+  mailOnlyDays: number;
+  // The organization's own window, or null when it follows the platform default.
+  mailOnlyDaysOverride: number | null;
+  platformMailOnlyDays: number;
+  version: number | null;
+}
+
+export interface PlatformOptimizationSettings {
+  mailOnlyDays: number;
+  version: number;
+  updatedAt: string;
 }
 
 export type RenewalChoice = 'RENEW' | 'REDUCE' | 'CANCEL';

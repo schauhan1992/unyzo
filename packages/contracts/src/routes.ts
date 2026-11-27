@@ -202,6 +202,7 @@ export const BLOCKING_REASON_CODES = [
   'CHECK_PREMIUM_FEATURES',
   'DECIDE_BY_NOTICE_DEADLINE',
   'CHECK_COTERMINATION_AND_PRICING',
+  'CHECK_WHAT_REPORTS_CANNOT_SEE',
 ] as const;
 
 const level = z.enum(['LOW', 'MEDIUM', 'HIGH']);
@@ -214,6 +215,8 @@ const optimizationRunView = z.strictObject({
   sourceSnapshotId: z.uuid(),
   createdAt: timestamp,
   inactiveDays: z.number().int(),
+  // OPT-009's window as used (ADR-022). Null for assessments from before OPT-009.
+  mailOnlyDays: z.number().int().nullable(),
   activity: z.strictObject({
     status: z.string().nullable(),
     reportDate: z.iso.date().nullable(),
@@ -240,6 +243,9 @@ const optimizationRunView = z.strictObject({
     unknownTermsCount: z.number().int().min(0),
     // Licenses with no price, left out of every amount.
     unpricedLicenses: z.number().int().min(0),
+    // OPT-009 (D20): possible savings needing confirmation, never in the figures above.
+    unconfirmedMonthly: money,
+    unconfirmedCount: z.number().int().min(0),
   }),
   // Recommendations still New or In review. Sign-off needs none (decision D16).
   undecidedCount: z.number().int().min(0),
@@ -294,7 +300,8 @@ const recommendationView = z.strictObject({
   realizableMonthly: money.nullable(),
   currency,
   // NOW, AT_RENEWAL (from realizationDate), NONE (frees no license) or UNKNOWN. Null: no estimate.
-  billingRealization: z.enum(['NOW', 'AT_RENEWAL', 'NONE', 'UNKNOWN']).nullable(),
+  // UNCONFIRMED: OPT-009's possible saving, never realizable until someone confirms it (D20).
+  billingRealization: z.enum(['NOW', 'AT_RENEWAL', 'NONE', 'UNKNOWN', 'UNCONFIRMED']).nullable(),
   realizationDate: z.iso.date().nullable(),
   unpricedLicenses: z.number().int().min(0),
   evidence: z.array(z.strictObject({ label: z.string(), value: z.string() })),
@@ -303,6 +310,26 @@ const recommendationView = z.strictObject({
 });
 
 const connectionId = { connectionId: z.uuid() };
+
+/** OPT-009's window in days (ADR-022, D18): 180 is the longest period the usage report covers. */
+const mailOnlyDays = z.number().int().min(14).max(180);
+
+const optimizationPolicy = z.strictObject({
+  inactiveDays: z.union([z.literal(30), z.literal(60), z.literal(90)]),
+  // OPT-009's window as the next assessment will use it.
+  mailOnlyDays,
+  // The organization's own window, or null when it uses the platform default.
+  mailOnlyDaysOverride: mailOnlyDays.nullable(),
+  platformMailOnlyDays: mailOnlyDays,
+  // Null until the organization changes a default.
+  version: z.number().int().min(1).nullable(),
+});
+
+const platformOptimizationSettings = z.strictObject({
+  mailOnlyDays,
+  version: z.number().int().min(1),
+  updatedAt: timestamp,
+});
 
 const renewalDecision = z.enum(['RENEW', 'REDUCE', 'CANCEL']);
 
@@ -1079,34 +1106,61 @@ export const routes = {
     id: 'getOptimizationPolicy',
     method: 'GET',
     path: '/v1/optimization-policy',
-    summary: 'How many days without activity counts as inactive',
+    summary: 'How many days without activity counts as inactive, and OPT-009’s window',
     tag: 'Optimization',
     access: { kind: 'permission', permission: 'optimization.read' },
     status: 200,
-    response: z.strictObject({
-      inactiveDays: z.union([z.literal(30), z.literal(60), z.literal(90)]),
-      // Null until the organization changes the default.
-      version: z.number().int().min(1).nullable(),
-    }),
+    response: optimizationPolicy,
   }),
 
   setOptimizationPolicy: defineRoute({
     id: 'setOptimizationPolicy',
     method: 'PUT',
     path: '/v1/optimization-policy',
-    summary: 'Change the inactivity threshold. Applies to the next assessment. Audited',
+    summary:
+      'Change the inactivity threshold and the organization’s own OPT-009 window. Applies to the next assessment. Audited',
     tag: 'Optimization',
     access: { kind: 'permission', permission: 'optimization.run' },
     status: 200,
     body: z.strictObject({
       inactiveDays: z.union([z.literal(30), z.literal(60), z.literal(90)]),
+      // The organization's own OPT-009 window (D18), or null for the platform default. Left out:
+      // unchanged.
+      mailOnlyDaysOverride: mailOnlyDays.nullable().optional(),
       version: z.number().int().min(1).nullable(),
     }),
     bodyRequired: true,
-    response: z.strictObject({
-      inactiveDays: z.union([z.literal(30), z.literal(60), z.literal(90)]),
-      version: z.number().int().min(1).nullable(),
+    response: optimizationPolicy,
+    errors: [{ status: 409, description: 'VERSION_CONFLICT: someone else changed it first' }],
+  }),
+
+  getPlatformOptimizationSettings: defineRoute({
+    id: 'getPlatformOptimizationSettings',
+    method: 'GET',
+    path: '/v1/platform/optimization-settings',
+    summary: 'The platform default for OPT-009’s window, which organizations may override',
+    tag: 'Platform',
+    access: { kind: 'platform', permission: 'platform.feature.manage' },
+    status: 200,
+    response: platformOptimizationSettings,
+  }),
+
+  setPlatformOptimizationSettings: defineRoute({
+    id: 'setPlatformOptimizationSettings',
+    method: 'PUT',
+    path: '/v1/platform/optimization-settings',
+    summary:
+      'Change the platform default for OPT-009’s window. Applies to the next assessment of every organization without its own. Audited',
+    tag: 'Platform',
+    access: { kind: 'platform', permission: 'platform.feature.manage' },
+    status: 200,
+    body: z.strictObject({
+      mailOnlyDays,
+      // The version last read, so two operators can't overwrite each other.
+      version: z.number().int().min(1),
     }),
+    bodyRequired: true,
+    response: platformOptimizationSettings,
     errors: [{ status: 409, description: 'VERSION_CONFLICT: someone else changed it first' }],
   }),
 

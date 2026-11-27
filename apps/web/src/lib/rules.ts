@@ -36,6 +36,11 @@ export const RULES: Record<string, { title: string; about: string }> = {
     about:
       'More than one subscription for the same product. Merging them depends on their end dates and prices, so this is for review.',
   },
+  'OPT-009': {
+    title: 'Premium plan used only for mail',
+    about:
+      'Users on a premium plan whose usage report shows only mail, or mail and Teams. A smaller plan may do, but the report can’t see desktop Office apps or security features: check with the user first.',
+  },
   'OPT-008': {
     title: 'Not enough evidence',
     about: 'Where activity data is missing, Unyzo says so instead of guessing.',
@@ -58,6 +63,8 @@ export const BLOCKING: Record<string, string> = {
     'Check the user doesn’t need the premium features listed, such as advanced security or compliance, before moving them to the smaller plan.',
   DECIDE_BY_NOTICE_DEADLINE:
     'Changes have to reach Microsoft or your partner before the notice deadline.',
+  CHECK_WHAT_REPORTS_CANNOT_SEE:
+    'Usage reports can’t see desktop Office apps, Defender, Intune, Conditional Access, retention or legal hold. Check none of them is needed before moving to the smaller plan.',
   CHECK_COTERMINATION_AND_PRICING:
     'Check whether the subscriptions end on the same date and at the same price before merging them.',
 };
@@ -93,6 +100,11 @@ export function targetName(r: Recommendation): string {
 /** What can be saved, and when, in words that don't overstate it (ADR-020, DON'T 06). */
 export function savingsText(r: Recommendation): string | null {
   if (r.billingRealization === null) return null;
+  if (r.billingRealization === 'UNCONFIRMED') {
+    return r.potentialMonthly === null
+      ? 'Possible saving unknown: a plan involved has no price in the price book.'
+      : `Possible saving ${formatMoney(r.potentialMonthly, r.currency)} a month, if someone confirms the smaller plan is enough. Not counted in the totals.`;
+  }
   if (r.billingRealization === 'NONE') {
     if (r.ruleCode === 'OPT-005') {
       return 'No separate saving: this user’s licenses are already counted as inactive.';

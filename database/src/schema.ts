@@ -370,6 +370,8 @@ export type RecommendationStatus = 'NEW' | 'REVIEW' | 'APPROVED' | 'REJECTED' | 
 export const optimizationPolicies = pgTable('optimization_policies', {
   organizationId: uuid('organization_id').primaryKey(),
   inactiveDays: integer('inactive_days').notNull().default(90),
+  // OPT-009's window for this organization (ADR-022). Null: the platform default.
+  mailOnlyDays: integer('mail_only_days'),
   version: integer('version').notNull().default(1),
   updatedByUserId: uuid('updated_by_user_id'),
   updatedAt: timestamptz('updated_at').notNull().defaultNow(),
@@ -386,6 +388,7 @@ export const optimizationRuns = pgTable('optimization_runs', {
   activityReportDate: date('activity_report_date', { mode: 'string' }),
   ruleVersions: jsonb('rule_versions').notNull().$type<Record<string, number>>(),
   recommendationCount: integer('recommendation_count').notNull(),
+  mailOnlyDays: integer('mail_only_days'),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
   // Sign-off (ADR-021, D16): who, when, and the totals as signed.
   signedOffByUserId: uuid('signed_off_by_user_id'),
@@ -420,7 +423,7 @@ export const recommendations = pgTable('recommendations', {
   createdAt: timestamptz('created_at').notNull().defaultNow(),
 });
 
-export type BillingRealization = 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN';
+export type BillingRealization = 'NOW' | 'AT_RENEWAL' | 'NONE' | 'UNKNOWN' | 'UNCONFIRMED';
 
 /** Money as numeric strings, never JavaScript numbers (DON'T 16). */
 export const savingsEstimates = pgTable('savings_estimates', {
@@ -457,6 +460,15 @@ export const renewalDecisions = pgTable('renewal_decisions', {
   decision: text('decision').notNull().$type<RenewalDecision>(),
   targetLicenses: integer('target_licenses'),
   note: text('note'),
+  version: integer('version').notNull().default(1),
+  updatedByUserId: uuid('updated_by_user_id'),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+/** Platform-wide optimization defaults (ADR-022): one row, changed only by Unyzo's operators. */
+export const platformOptimizationSettings = pgTable('platform_optimization_settings', {
+  id: boolean('id').primaryKey().default(true),
+  mailOnlyDays: integer('mail_only_days').notNull().default(90),
   version: integer('version').notNull().default(1),
   updatedByUserId: uuid('updated_by_user_id'),
   updatedAt: timestamptz('updated_at').notNull().defaultNow(),
