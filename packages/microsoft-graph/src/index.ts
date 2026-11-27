@@ -7,27 +7,69 @@ export const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 const GRAPH_SCOPE = 'https://graph.microsoft.com/.default';
 const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Exactly what the inventory app requests. Nothing that can change a tenant (PRD DON'T 04). */
-export const INVENTORY_PERMISSIONS = ['LicenseAssignment.Read.All', 'User.Read.All'] as const;
-
 /**
- * Optional: user activity from usage reports (plan D9). Without it, connecting and inventory still
- * work, and activity is reported as missing a permission rather than guessed.
+ * Every Microsoft Graph application permission Unyzo uses, by capability (ADR-023, PRD 6.2: "maintain
+ * permission manifest per capability"). Each names the app registration that requests it, so consent
+ * screens, checks and documentation come from one list, and nothing is requested "just in case"
+ * (DON'T 04).
+ *
+ * - `inventory`: the read-only app every connected tenant consents to (ADR-009).
+ * - `actions`: the separate write app (Phase 3 decision D22), consented on its own by a customer that
+ *   wants Unyzo to change licenses. Not used until Phase 3 slice 4.
  */
-export const ACTIVITY_PERMISSION = 'Reports.Read.All';
+export const CAPABILITIES = {
+  inventory: {
+    app: 'inventory',
+    required: true,
+    permissions: ['LicenseAssignment.Read.All', 'User.Read.All'],
+    purpose: 'Read licenses, users and their assignments',
+  },
+  // Without it, connecting and inventory still work, and activity is reported as missing a
+  // permission rather than guessed (Phase 2 plan D9).
+  activity: {
+    app: 'inventory',
+    required: false,
+    permissions: ['Reports.Read.All'],
+    purpose: 'Read Microsoft 365 usage reports, for inactive and mail-only users',
+  },
+  // Without it, inventory still works, and subscriptions are reported as missing a permission (D10).
+  subscriptions: {
+    app: 'inventory',
+    required: false,
+    permissions: ['Organization.Read.All'],
+    purpose: 'Read subscriptions and their renewal dates',
+  },
+  licenseWrite: {
+    app: 'actions',
+    required: false,
+    permissions: ['LicenseAssignment.ReadWrite.All'],
+    purpose: 'Assign and remove licenses, only for actions a person approved',
+  },
+} as const satisfies Record<
+  string,
+  {
+    app: 'inventory' | 'actions';
+    required: boolean;
+    permissions: readonly string[];
+    purpose: string;
+  }
+>;
+export type Capability = keyof typeof CAPABILITIES;
 
-/**
- * Optional: subscriptions and their renewal dates (plan D10). Without it, inventory still works, and
- * subscriptions are reported as missing a permission.
- */
-export const SUBSCRIPTIONS_PERMISSION = 'Organization.Read.All';
+/** Exactly what the inventory app needs. Nothing that can change a tenant (PRD DON'T 04). */
+export const INVENTORY_PERMISSIONS = CAPABILITIES.inventory.permissions;
+export const ACTIVITY_PERMISSION = CAPABILITIES.activity.permissions[0];
+export const SUBSCRIPTIONS_PERMISSION = CAPABILITIES.subscriptions.permissions[0];
 
-/** Everything the inventory app registration should request. */
+/** Everything the inventory app registration requests: read only. */
 export const REQUESTED_PERMISSIONS = [
-  ...INVENTORY_PERMISSIONS,
-  ACTIVITY_PERMISSION,
-  SUBSCRIPTIONS_PERMISSION,
+  ...CAPABILITIES.inventory.permissions,
+  ...CAPABILITIES.activity.permissions,
+  ...CAPABILITIES.subscriptions.permissions,
 ] as const;
+
+/** Everything the separate actions app requests (D22). */
+export const ACTIONS_APP_PERMISSIONS = CAPABILITIES.licenseWrite.permissions;
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 

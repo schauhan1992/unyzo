@@ -1,8 +1,11 @@
 import {
+  ACTIONS_APP_PERMISSIONS,
   buildAdminConsentUrl,
+  CAPABILITIES,
   GraphClient,
   MicrosoftError,
   parseRetryAfter,
+  REQUESTED_PERMISSIONS,
   verifyInventoryAccess,
 } from '@unyzo/microsoft-graph';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -166,5 +169,27 @@ describe('GraphClient', () => {
     await expect(
       verifyInventoryAccess(new GraphClient(microsoft.fetch, credentials), TENANT),
     ).resolves.toEqual({ missing: 'LicenseAssignment.Read.All' });
+  });
+});
+
+describe('permissions per capability (ADR-023)', () => {
+  it('keeps the inventory app read-only, and writes in the separate actions app', () => {
+    expect(REQUESTED_PERMISSIONS).toEqual([
+      'LicenseAssignment.Read.All',
+      'User.Read.All',
+      'Reports.Read.All',
+      'Organization.Read.All',
+    ]);
+    expect(REQUESTED_PERMISSIONS.some((p) => p.includes('Write'))).toBe(false);
+    expect(ACTIONS_APP_PERMISSIONS).toEqual(['LicenseAssignment.ReadWrite.All']);
+    // Each capability belongs to exactly one app, and every permission is listed once.
+    const all = Object.values(CAPABILITIES).flatMap((c) => [...c.permissions]);
+    expect(new Set(all).size).toBe(all.length);
+    for (const capability of Object.values(CAPABILITIES)) {
+      expect(capability.purpose.length).toBeGreaterThan(10);
+      const inApp =
+        capability.app === 'inventory' ? REQUESTED_PERMISSIONS : ACTIONS_APP_PERMISSIONS;
+      for (const permission of capability.permissions) expect(inApp).toContain(permission);
+    }
   });
 });

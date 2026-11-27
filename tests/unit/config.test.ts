@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 
 const database = { DATABASE_URL: 'postgres://app:secret-value@127.0.0.1/unyzo' };
 const dev = { AUTH_PROVIDER: 'dev', DEV_AUTH_SECRET: 'x'.repeat(40) };
+// Production reads secrets from Key Vault (ADR-023).
+const vault = { SECRETS_PROVIDER: 'keyvault' };
 const entra = {
   AUTH_PROVIDER: 'entra',
   ENTRA_CLIENT_ID: '11111111-1111-4111-8111-111111111111',
@@ -18,7 +20,7 @@ describe('API configuration', () => {
   });
 
   it('accepts Entra in production and normalizes the web address', () => {
-    const config = loadConfig({ ...database, ...entra, NODE_ENV: 'production' });
+    const config = loadConfig({ ...database, ...entra, ...vault, NODE_ENV: 'production' });
     expect(config.AUTH_PROVIDER === 'entra' && config.WEB_BASE_URL).toBe(
       'https://app.example.test',
     );
@@ -29,10 +31,20 @@ describe('API configuration', () => {
       loadConfig({
         ...database,
         ...entra,
+        ...vault,
         NODE_ENV: 'production',
         WEB_BASE_URL: 'http://app.example.test',
       }),
     ).toThrow(/must use https/);
+  });
+
+  it('refuses secrets from the environment in production', () => {
+    expect(() => loadConfig({ ...database, ...entra, NODE_ENV: 'production' })).toThrow(
+      /Key Vault/,
+    );
+    expect(() =>
+      loadConfig({ ...database, ...entra, NODE_ENV: 'production', SECRETS_PROVIDER: 'env' }),
+    ).toThrow(/Key Vault/);
   });
 
   it('allows a local web address outside production', () => {

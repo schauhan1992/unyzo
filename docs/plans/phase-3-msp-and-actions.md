@@ -1,7 +1,8 @@
 # Phase 3 plan: MSPs and controlled license actions
 
 - **Status:** Approved by the owner on 2026-11-28, as written, with decisions D21 to D26 as recommended
-  (section 6). Nothing is built. D25 also settles Migration Studio's M3.
+  (section 6). D25 also settles Migration Studio's M3. Slice 1 (secrets and the permission list,
+  ADR-023) is built; slices 2 to 7 are not.
 - **Date:** 2026-11-28
 - **PRD scope:** UNY-031 to UNY-042 (section 10, Phase 3), with sections 2, 3 and 3.1 (the trust
   model), 6.1 and 6.2, 8 (`/v1/relationships`, `/v1/action-requests`), DO 06, 12, 27 and 29, DON'T 01

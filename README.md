@@ -132,7 +132,7 @@ The following are not built yet:
   UNY-003 stays open until the checks in the
   [setup runbook](docs/runbooks/entra-sign-in-setup.md) pass. Idle timeouts and a session list are also
   missing.
-- **Infrastructure:** Azure Key Vault (UNY-007), Terraform, and telemetry.
+- **Infrastructure:** reading secrets from Azure Key Vault is built (ADR-023) but not yet deployed; Terraform and telemetry are not built.
 - **Reliability:** idempotency keys on organization creation, and rate limiting. The outbox works but
   has no event types yet, no view or alert for dead events, and no worker health check.
 - **Product controls:** invitations and registration. Feature flags work, but the platform audit log has no screen yet, and only `public_enrollment` gates anything today.

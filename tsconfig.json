@@ -12,6 +12,7 @@
     { "path": "packages/optimization" },
     { "path": "packages/contracts" },
     { "path": "packages/outbox" },
+    { "path": "packages/secrets" },
     { "path": "apps/workers" },
     { "path": "apps/api" },
     { "path": "tests" }
