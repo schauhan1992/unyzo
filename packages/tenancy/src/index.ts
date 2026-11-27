@@ -14,6 +14,11 @@ declare const trustedTenant: unique symbol;
 export interface TrustedTenantContext {
   readonly organizationId: string;
   readonly userId: string;
+  /**
+   * Set when the user acts for a customer through a partner's grant (ADR-024): the grant, and the
+   * partner organization the user belongs to. Unset for the organization's own members.
+   */
+  readonly grant?: { readonly id: string; readonly providerOrganizationId: string };
   readonly [trustedTenant]: true;
 }
 
@@ -32,6 +37,20 @@ export function trustTenantContext(organizationId: string, userId: string): Trus
   assertUuid(organizationId, 'organization id');
   assertUuid(userId, 'user id');
   return { organizationId, userId } as TrustedTenantContext;
+}
+
+/** For the access guard only, after it verified a live grant for this user and customer. */
+export function trustGrantedTenantContext(
+  organizationId: string,
+  userId: string,
+  grant: { id: string; providerOrganizationId: string },
+): TrustedTenantContext {
+  assertUuid(grant.id, 'grant id');
+  assertUuid(grant.providerOrganizationId, 'partner organization id');
+  return {
+    ...trustTenantContext(organizationId, userId),
+    grant: { ...grant },
+  } as TrustedTenantContext;
 }
 
 type Settings = Readonly<Record<string, string>>;
@@ -78,7 +97,13 @@ export function withTenantTransaction<T>(
 ): Promise<T> {
   return runInContext(
     pool,
-    { 'app.organization_id': tenant.organizationId, 'app.user_id': tenant.userId },
+    {
+      'app.organization_id': tenant.organizationId,
+      'app.user_id': tenant.userId,
+      // Partner staff acting through a grant (ADR-024): policies meant for the customer's own
+      // people, such as seeing its partners' staff, don't apply to them.
+      ...(tenant.grant ? { 'app.via_grant_id': tenant.grant.id } : {}),
+    },
     work,
   );
 }

@@ -27,6 +27,9 @@ export async function recordAllowed(
     id: randomUUID(),
     organizationId: tenant.organizationId,
     actorUserId: tenant.userId,
+    // Acting for a customer through a partner's grant (ADR-024): the customer sees who and for whom.
+    viaGrantId: tenant.grant?.id ?? null,
+    viaOrganizationId: tenant.grant?.providerOrganizationId ?? null,
     outcome: 'ALLOWED',
     ...toColumns(details),
   });
@@ -35,13 +38,19 @@ export async function recordAllowed(
 /** Records a denied attempt in its own transaction, visible to the targeted organization. */
 export async function recordDenied(
   pool: pg.Pool,
-  attempt: { organizationId: string; actorUserId: string } & AuditDetails,
+  attempt: {
+    organizationId: string;
+    actorUserId: string;
+    via?: { grantId: string; organizationId: string };
+  } & AuditDetails,
 ): Promise<void> {
   await withDenialAuditContext(pool, attempt.organizationId, async (db) => {
     await db.insert(auditEvents).values({
       id: randomUUID(),
       organizationId: attempt.organizationId,
       actorUserId: attempt.actorUserId,
+      viaGrantId: attempt.via?.grantId ?? null,
+      viaOrganizationId: attempt.via?.organizationId ?? null,
       outcome: 'DENIED',
       ...toColumns(attempt),
     });

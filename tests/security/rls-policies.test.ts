@@ -163,8 +163,11 @@ describe('application role privileges', () => {
     ['UPDATE', 'users'],
     ['INSERT', 'external_identities'],
     ['DELETE', 'organization_members'],
-    ['INSERT', 'organization_relationships'],
-    ['INSERT', 'access_grants'],
+    // Relationships and grants are inserted and updated under their own policies (ADR-024), never
+    // deleted: an ended relationship and a revoked grant stay as evidence.
+    ['DELETE', 'organization_relationships'],
+    ['DELETE', 'access_grants'],
+    ['DELETE', 'partner_invitations'],
     ['UPDATE', 'audit_events'],
     ['DELETE', 'audit_events'],
     ['TRUNCATE', 'audit_events'],

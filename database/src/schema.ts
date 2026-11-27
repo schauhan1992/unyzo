@@ -91,6 +91,8 @@ export const organizationRelationships = pgTable('organization_relationships', {
   expiresAt: timestamptz('expires_at'),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
   updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+  decidedByUserId: uuid('decided_by_user_id'),
+  endedByUserId: uuid('ended_by_user_id'),
 });
 
 export const accessGrants = pgTable('access_grants', {
@@ -107,6 +109,20 @@ export const accessGrants = pgTable('access_grants', {
   grantedByUserId: uuid('granted_by_user_id').notNull(),
   revokedAt: timestamptz('revoked_at'),
   createdAt: timestamptz('created_at').notNull().defaultNow(),
+  revokedByUserId: uuid('revoked_by_user_id'),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+/** A customer's single-use code for a partner (ADR-024, D27). Only the hash is stored. */
+export const partnerInvitations = pgTable('partner_invitations', {
+  id: uuid('id').primaryKey(),
+  customerOrgId: uuid('customer_org_id').notNull(),
+  codeHash: text('code_hash').notNull(),
+  createdByUserId: uuid('created_by_user_id'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  expiresAt: timestamptz('expires_at').notNull(),
+  usedAt: timestamptz('used_at'),
+  relationshipId: uuid('relationship_id'),
 });
 
 export const auditEvents = pgTable('audit_events', {
@@ -122,6 +138,9 @@ export const auditEvents = pgTable('audit_events', {
     .notNull()
     .default(sql`'{}'::jsonb`),
   occurredAt: timestamptz('occurred_at').notNull().defaultNow(),
+  // Acting for a customer through a partner's grant (ADR-024).
+  viaGrantId: uuid('via_grant_id'),
+  viaOrganizationId: uuid('via_organization_id'),
 });
 
 export const sessions = pgTable('sessions', {

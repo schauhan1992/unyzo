@@ -3,6 +3,7 @@ import { ORGANIZATION_TYPES } from '@unyzo/database';
 import { FEATURE_FLAG_KEYS } from '@unyzo/feature-flags';
 import { z } from 'zod';
 import { defineRoute } from './contract.js';
+import { partnerRoutes } from './partners.js';
 
 // Responses use strict objects, so a handler that starts returning an unexpected field fails
 // response checking instead of leaking it.
@@ -529,6 +530,16 @@ export const routes = {
           organizationId: z.uuid(),
           organizationName: z.string(),
           organizationType: organizationType,
+        }),
+      ),
+      // Customers this person can act for through a partner's live grant (ADR-024).
+      grants: z.array(
+        z.strictObject({
+          organizationId: z.uuid(),
+          organizationName: z.string(),
+          partnerOrganizationId: z.uuid(),
+          partnerOrganizationName: z.string(),
+          validUntil: timestamp,
         }),
       ),
       platformPermissions: z.array(permission),
@@ -1286,6 +1297,8 @@ export const routes = {
     }),
     errors: [{ status: 404, description: 'No such connection in this organization' }],
   }),
+
+  ...partnerRoutes,
 } as const;
 
 export type Routes = typeof routes;

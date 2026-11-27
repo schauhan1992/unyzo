@@ -141,3 +141,28 @@ export function platformPermissionsForRoles(roleCodes: readonly string[]): Set<P
 export function hasPermission(granted: ReadonlySet<Permission>, required: Permission): boolean {
   return granted.has(required);
 }
+
+/**
+ * What a customer may grant a partner's staff (ADR-024, decision D28): reading, running
+ * assessments and proposing changes. Never approving or executing changes, members, billing, audit
+ * or partner settings. The database enforces the same list on access_grants.
+ */
+export const GRANTABLE_PERMISSIONS = [
+  'org.read',
+  'connection.read',
+  'license.read',
+  'optimization.read',
+  'optimization.run',
+  'contract.read',
+  'license.action.propose',
+] as const satisfies readonly Permission[];
+export type GrantablePermission = (typeof GRANTABLE_PERMISSIONS)[number];
+
+export function isGrantable(permission: string): permission is GrantablePermission {
+  return (GRANTABLE_PERMISSIONS as readonly string[]).includes(permission);
+}
+
+/** A grant's permissions, keeping only what's grantable even if the stored list says more. */
+export function permissionsForGrant(actions: readonly string[]): Set<Permission> {
+  return new Set(actions.filter(isGrantable));
+}

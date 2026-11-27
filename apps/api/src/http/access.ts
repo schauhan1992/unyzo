@@ -12,6 +12,7 @@ import type { Access } from '@unyzo/contracts';
 import {
   hasPermission,
   organizationPermissionsForRoles,
+  permissionsForGrant,
   platformPermissionsForRoles,
   type Permission,
 } from '@unyzo/authorization';
@@ -26,6 +27,7 @@ import {
 } from '@unyzo/database';
 import {
   isUuid,
+  trustGrantedTenantContext,
   trustTenantContext,
   withIdentityLookupTransaction,
   withTenantTransaction,
@@ -176,13 +178,9 @@ export class AccessGuard implements CanActivate {
       return row !== undefined;
     });
     if (!isActiveMember) {
-      await this.auditDenial(request, actor, organizationId, 'NOT_A_MEMBER', required);
-      // The same response whether or not the organization exists, so IDs cannot be probed.
-      throw new ApiError(
-        403,
-        'ORGANIZATION_ACCESS_DENIED',
-        'You do not have access to this organization',
-      );
+      // Not a member: only a live grant from this customer lets a partner's staff in (ADR-024).
+      await this.authorizeGrant(request, actor, organizationId, required);
+      return;
     }
 
     const tenant = trustTenantContext(organizationId, actor.userId);
@@ -205,6 +203,81 @@ export class AccessGuard implements CanActivate {
     request.permissions = permissions;
   }
 
+  /**
+   * A partner's staff acting for a customer (ADR-024). Allowed only through a live grant naming this
+   * person's active membership in an active partner organization, on an active relationship with an
+   * active customer, and only for the grant's own permissions: the person's roles in their own
+   * organization never carry over. Nothing is cached, so a revocation applies to the next request.
+   */
+  private async authorizeGrant(
+    request: UnyzoRequest,
+    actor: Actor,
+    organizationId: string,
+    required: Permission,
+  ): Promise<void> {
+    const denied = async () => {
+      await this.auditDenial(request, actor, organizationId, 'NOT_A_MEMBER', required);
+      // The same response whether or not the organization exists, so IDs cannot be probed.
+      return new ApiError(
+        403,
+        'ORGANIZATION_ACCESS_DENIED',
+        'You do not have access to this organization',
+      );
+    };
+
+    // As the user: the grants naming them (row-level security shows a person only their own).
+    const candidate = await withUserTransaction(this.pool, actor.userId, async (_db, client) => {
+      const { rows } = await client.query<{ id: string; provider_org_id: string }>(
+        `SELECT g.id, g.provider_org_id
+         FROM access_grants g
+         JOIN organization_members m
+           ON m.id = g.principal_membership_id AND m.organization_id = g.provider_org_id
+         JOIN organizations provider ON provider.id = g.provider_org_id
+         JOIN organizations customer ON customer.id = g.customer_org_id
+         WHERE g.customer_org_id = $1 AND m.user_id = $2 AND m.status = 'ACTIVE'
+           AND provider.status = 'ACTIVE' AND customer.status = 'ACTIVE'
+           AND g.revoked_at IS NULL AND g.valid_until > now()
+         ORDER BY g.valid_until DESC, g.id
+         LIMIT 1`,
+        [organizationId, actor.userId],
+      );
+      return rows[0];
+    });
+    if (!candidate) throw await denied();
+
+    // As the customer: the grant is still live and its relationship is active. Read again here,
+    // because a person can't see relationships, and so a revocation in between is never missed.
+    const tenant = trustGrantedTenantContext(organizationId, actor.userId, {
+      id: candidate.id,
+      providerOrganizationId: candidate.provider_org_id,
+    });
+    const actions = await withTenantTransaction(this.pool, tenant, async (_db, client) => {
+      const { rows } = await client.query<{ actions: string[] }>(
+        `SELECT g.actions
+         FROM access_grants g
+         JOIN organization_relationships r
+           ON r.id = g.relationship_id AND r.provider_org_id = g.provider_org_id
+          AND r.customer_org_id = g.customer_org_id
+         WHERE g.id = $1 AND g.customer_org_id = $2 AND r.status = 'ACTIVE'
+           AND g.revoked_at IS NULL AND g.valid_until > now()`,
+        [candidate.id, organizationId],
+      );
+      return rows[0]?.actions;
+    });
+    if (!actions) throw await denied();
+
+    const permissions = permissionsForGrant(actions);
+    if (!hasPermission(permissions, required)) {
+      await this.auditDenial(request, actor, organizationId, 'MISSING_PERMISSION', required, {
+        grantId: candidate.id,
+        organizationId: candidate.provider_org_id,
+      });
+      throw new ApiError(403, 'PERMISSION_DENIED', 'You do not have permission to do this');
+    }
+    request.tenant = tenant;
+    request.permissions = permissions;
+  }
+
   /** An audit failure must never turn a denial into anything else. */
   private async auditDenial(
     request: UnyzoRequest,
@@ -212,11 +285,13 @@ export class AccessGuard implements CanActivate {
     organizationId: string,
     reason: string,
     required: Permission,
+    via?: { grantId: string; organizationId: string },
   ): Promise<void> {
     try {
       await recordDenied(this.pool, {
         organizationId,
         actorUserId: actor.userId,
+        ...(via ? { via } : {}),
         action: 'access.denied',
         correlationId: request.correlationId,
         metadata: { reason, requiredPermission: required, method: request.method },
