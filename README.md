@@ -151,3 +151,7 @@ The following are not built yet:
 - **Subscription reconciliation (Phase 3 slice 5b, ADR-028):** the Renewals page lists where
   Microsoft and Unyzo's terms, decisions and prices disagree, worked out each time it opens;
   owners mark each Resolved or Expected, and a mark lapses when the figures change.
+- **Offboarding (ADR-029):** HR or IT asks, an owner approves; on the last day IT cuts off access
+  (sign-in blocked and sessions ended, each checked in Microsoft); a checklist covers what only
+  Exchange can do, and licenses come back through a license change once holds are confirmed. Tested
+  against a fake Microsoft only. Onboarding is next.

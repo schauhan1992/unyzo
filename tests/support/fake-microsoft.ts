@@ -314,13 +314,74 @@ export class FakeMicrosoft {
     return Response.json({ id: target.id });
   }
 
+  /**
+   * What the next offboarding writes do, in order: `fail-after` applies, then answers 503; `ignore`
+   * answers success without applying anything.
+   */
+  readonly offboardingBehaviors: ('fail-after' | 'throttle' | 'ignore')[] = [];
+  /** Runs while an offboarding write is in flight. */
+  onOffboardingWrite: ((path: string) => Promise<void>) | null = null;
+
+  /**
+   * Offboarding's writes, with the actions app (ADR-029): PATCH /users/{id} with
+   * `accountEnabled: false`, and POST /users/{id}/revokeSignInSessions. A user marked `isAdmin` can't
+   * be blocked by an app without a privileged role, as Microsoft documents: a 403.
+   */
+  private async offboardingWrite(path: string, init: RequestInit | undefined): Promise<Response> {
+    if (this.onOffboardingWrite) await this.onOffboardingWrite(path);
+    const authorization = new Headers(init?.headers).get('authorization') ?? '';
+    const actions = this.actionsTokens.get(authorization.replace(/^Bearer /, ''));
+    if (!actions || !this.actionsConsent.has(actions.tenantId)) {
+      return Response.json({ error: { code: 'InvalidAuthenticationToken' } }, { status: 401 });
+    }
+    const revoke = path.endsWith('/revokeSignInSessions');
+    const needs = revoke
+      ? ['User.RevokeSessions.All']
+      : ['User.EnableDisableAccount.All', 'User.Read.All'];
+    if (!needs.every((p) => actions.roles.includes(p))) {
+      return Response.json({ error: { code: 'Authorization_RequestDenied' } }, { status: 403 });
+    }
+    const behavior = this.offboardingBehaviors.shift();
+    if (behavior === 'throttle') return new Response('', { status: 429 });
+    if (behavior === 'ignore') {
+      return path.endsWith('/revokeSignInSessions')
+        ? Response.json({ value: true })
+        : new Response(null, { status: 204 });
+    }
+    const userId = /^\/users\/([0-9a-f-]{36})/.exec(path)?.[1];
+    const target = (
+      this.tenant(actions.tenantId).users as {
+        id: string;
+        isAdmin?: boolean;
+        accountEnabled?: boolean;
+        signInSessionsValidFromDateTime?: string;
+      }[]
+    ).find((u) => u.id === userId);
+    if (!target) {
+      return Response.json({ error: { code: 'Request_ResourceNotFound' } }, { status: 404 });
+    }
+    if (revoke) {
+      target.signInSessionsValidFromDateTime = new Date().toISOString();
+    } else {
+      if (target.isAdmin) {
+        return Response.json({ error: { code: 'Authorization_RequestDenied' } }, { status: 403 });
+      }
+      target.accountEnabled = false;
+    }
+    if (behavior === 'fail-after') return new Response('', { status: 503 });
+    return revoke ? Response.json({ value: true }) : new Response(null, { status: 204 });
+  }
+
   private async graph(url: string, init: RequestInit | undefined): Promise<Response> {
     const path = url.slice(GRAPH_BASE.length);
     this.graphRequests.push(path);
     this.graphCalls.push(`${init?.method ?? 'GET'} ${path}`);
-    if (init?.method === 'POST') {
+    if (init?.method === 'POST' || init?.method === 'PATCH') {
       if (/^\/users\/[0-9a-f-]{36}\/assignLicense$/.test(path))
         return this.assignLicense(path, init);
+      if (/^\/users\/[0-9a-f-]{36}(\/revokeSignInSessions)?$/.test(path)) {
+        return this.offboardingWrite(path, init);
+      }
       return Response.json({ error: { code: 'NotFound' } }, { status: 404 });
     }
     const queued = this.queued.shift();

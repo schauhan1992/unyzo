@@ -4,7 +4,8 @@
   (section 6). D25 also settles Migration Studio's M3. Slice 1 (secrets and the permission list,
   ADR-023), slice 2 (partners and grants, ADR-024), slice 3 (the portfolio, ADR-025), slice 4
   (write consent, change requests and approvals, ADR-026) and slice 5 (running approved changes,
-  ADR-027) and slice 5b (subscription reconciliation, ADR-028) are built; the rest are not.
+  ADR-027), slice 5b (subscription reconciliation, ADR-028) and offboarding (ADR-029) are built; the
+  rest are not.
 - **Order changed:** on 2026-11-28 the owner chose the Master Product Plan's order after the
   portfolio slice (section 8).
 - **Date:** 2026-11-28
@@ -530,3 +531,74 @@ differences over time (D45).
 | D44 | How is one dealt with? | **Marked Resolved or Expected, with a note.** It returns if its figures change                     |
 | D45 | When is it worked out? | **Live, when asked.** Only the marks are stored                                                    |
 | D46 | Who sees and marks it? | **`contract.read` sees, `renewal.manage` marks:** the customer's own people decide                 |
+
+## 13. Offboarding design (the product plan's IT automation)
+
+The owner chose the Master Product Plan's order (section 8): onboarding and offboarding come after
+license changes. **Offboarding comes first** (D47); onboarding (create the account, assign licenses,
+add to groups) is the next slice. Not in the PRD: this follows the product plan's automation library.
+Decisions D47 to D50 were confirmed by the owner on 2026-11-29, and the owner approved this
+section the same day. Built as designed below; ADR-029 has the details. One addition: finding a
+leaver needs only `offboarding.request`, so the HR role can ask without reading licenses.
+
+### Microsoft facts this relies on
+
+Checked against Microsoft's documentation on 2026-11-29. To be confirmed in a live session.
+
+| Step                                             | How                                              | Permission (application)                          | Notes                                                                                                                                   |
+| ------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Block sign-in                                    | `PATCH /users/{id}` with `accountEnabled: false` | `User.EnableDisableAccount.All` + `User.Read.All` | For an **administrator** account the app would also need a privileged admin role: Unyzo doesn't take one, so admins are blocked by hand |
+| Revoke sessions                                  | `POST /users/{id}/revokeSignInSessions`          | `User.RevokeSessions.All`                         | Takes a few minutes; access tokens already issued last until they expire                                                                |
+| Mailbox size                                     | The mailbox usage report                         | `Reports.Read.All` (already requested)            | Over 50 GB, a shared mailbox needs a license                                                                                            |
+| Convert to shared, delegate, holds and retention | Exchange Online PowerShell only                  | Not in Graph                                      | A person does these, from Unyzo's checklist (D48)                                                                                       |
+
+The two write permissions join the separate actions app (D22, ADR-026), so a customer that allowed
+license changes consents again to add them, and one that didn't is never asked for more than it uses.
+
+### The flow (D49, D50)
+
+1. **Request.** Someone with the new `offboarding.request` permission picks the leaver, a last day
+   and the manager to receive their mailbox and files, with a reason. That's an IT admin, or a new
+   **HR requester** role that can do nothing else. It's grantable, so a customer may let partner staff
+   ask.
+2. **Approval.** Someone with `offboarding.approve` (owners; never grantable), never the requester,
+   approves. Like license changes (D23, D35).
+3. **Cut off access** on or after the last day, started by someone with `license.action.execute`, in
+   the worker, one checked step at a time as in ADR-027: block sign-in, then revoke sessions, each read
+   back. An administrator, or a refusal from Microsoft, turns that step into a checklist item instead.
+4. **Checklist (D48).** Unyzo shows each Exchange and OneDrive step with exact instructions, and the
+   facts it can see (mailbox size from the last report, the licenses held). A person ticks each one
+   done or not needed, with a note:
+   - legal hold and retention checked, and what was found
+   - mailbox converted to shared, or not needed
+   - mailbox access given to the manager
+   - OneDrive files preserved and handed over
+5. **Licenses (D50).** Only when the checklist confirms holds and retention does Unyzo create a
+   license change request for the leaver's direct licenses: the usual dry run, approval and run
+   (ADR-026, ADR-027). Offboarding itself never changes licenses.
+6. **Report.** When everything is done, a completion report: who asked, approved and did each step,
+   when, the notes, and the license change. Audited throughout.
+
+### Statuses
+
+Requested, approved, access cut off, checklist done, licenses requested, completed. It can be
+cancelled before access is cut off; after that, only finished.
+
+### Screens
+
+A **Leavers** page: requests and their progress; a request page with each step, its evidence and its
+checklist; and the completion report, printable as the assessment report is.
+
+### Not in this slice
+
+Onboarding (the next slice). Automating Exchange (D48). Deleting accounts: never automatic.
+Scheduling at a future time beyond "on or after the last day". HR system integrations.
+
+### Decisions for the owner
+
+| #   | Decision                                   | Confirmed by the owner on 2026-11-29                                                                |
+| --- | ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| D47 | What first?                                | **Offboarding,** then onboarding                                                                    |
+| D48 | Exchange-only steps?                       | **A checklist a person confirms,** with instructions. No Exchange PowerShell access                 |
+| D49 | Who asks and approves?                     | **Like license changes:** `offboarding.request` (IT admin or a new HR role) asks, an owner approves |
+| D50 | When are the leaver's licenses taken back? | **Through a license change,** once holds and retention are confirmed                                |

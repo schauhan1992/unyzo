@@ -86,11 +86,14 @@ function WriteAccessPanel({
     <section className="panel">
       <h2>License changes</h2>
       <p>
-        To let Unyzo assign and remove licenses, a Microsoft 365 administrator approves a separate
-        Unyzo app with one permission, <span className="mono">LicenseAssignment.ReadWrite.All</span>
-        . It can assign and remove users’ licenses, and nothing else. Even then, Unyzo changes a
-        license only after a dry run and an approval by someone other than the person who asked, and
-        records every step in the audit log.
+        To let Unyzo make changes, a Microsoft 365 administrator approves a separate Unyzo app. It
+        asks for <span className="mono">LicenseAssignment.ReadWrite.All</span>, to assign and remove
+        users’ licenses, and for offboarding,{' '}
+        <span className="mono">User.EnableDisableAccount.All</span>,{' '}
+        <span className="mono">User.RevokeSessions.All</span> and{' '}
+        <span className="mono">User.Read.All</span>, to block a leaver’s sign-in and end their
+        sessions. Nothing else. Even then, Unyzo changes something only after someone other than the
+        person who asked approved it, and records every step in the audit log.
       </p>
       <ul className="plain-list">
         {live.map((connection) => (

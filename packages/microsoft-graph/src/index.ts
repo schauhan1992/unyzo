@@ -45,6 +45,15 @@ export const CAPABILITIES = {
     permissions: ['LicenseAssignment.ReadWrite.All'],
     purpose: 'Assign and remove licenses, only for actions a person approved',
   },
+  // Offboarding (ADR-029): block a leaver's sign-in and end their sessions, once approved. Updating
+  // accountEnabled needs User.Read.All alongside, in the same app.
+  offboarding: {
+    app: 'actions',
+    required: false,
+    permissions: ['User.EnableDisableAccount.All', 'User.RevokeSessions.All', 'User.Read.All'],
+    purpose:
+      'Block a leaver’s sign-in and end their sessions, only for offboarding a person approved',
+  },
 } as const satisfies Record<
   string,
   {
@@ -68,8 +77,12 @@ export const REQUESTED_PERMISSIONS = [
   ...CAPABILITIES.subscriptions.permissions,
 ] as const;
 
-/** Everything the separate actions app requests (D22). */
-export const ACTIONS_APP_PERMISSIONS = CAPABILITIES.licenseWrite.permissions;
+/** Everything the separate actions app requests (D22): license changes, then offboarding. */
+export const ACTIONS_APP_PERMISSIONS = [
+  ...CAPABILITIES.licenseWrite.permissions,
+  ...CAPABILITIES.offboarding.permissions,
+] as const;
+export const OFFBOARDING_PERMISSIONS = CAPABILITIES.offboarding.permissions;
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -283,7 +296,21 @@ export class GraphClient {
    * - No answer, a timeout or a 5xx: `unknown`. It may have been applied, so it's never repeated here:
    *   the caller reads Microsoft first (AT-015).
    */
-  async post<T>(tenantId: string, path: string, body: unknown): Promise<T> {
+  post<T>(tenantId: string, path: string, body: unknown): Promise<T> {
+    return this.write<T>('POST', tenantId, path, body);
+  }
+
+  /** A PATCH, with the same rules as `post` (ADR-029). Microsoft answers most with no content. */
+  async patch(tenantId: string, path: string, body: unknown): Promise<void> {
+    await this.write<unknown>('PATCH', tenantId, path, body);
+  }
+
+  private async write<T>(
+    method: 'POST' | 'PATCH',
+    tenantId: string,
+    path: string,
+    body: unknown,
+  ): Promise<T> {
     if (!isTenantId(tenantId)) throw new Error('Invalid tenant ID');
     if (!path.startsWith('/')) throw new Error('Graph paths must start with /');
     let refreshedToken = false;
@@ -292,7 +319,7 @@ export class GraphClient {
       let response: Response;
       try {
         response = await this.fetchFn(`${GRAPH_BASE}${path}`, {
-          method: 'POST',
+          method,
           headers: {
             authorization: `Bearer ${token}`,
             accept: 'application/json',
@@ -304,6 +331,7 @@ export class GraphClient {
       } catch {
         throw new MicrosoftError('unknown');
       }
+      if (response.status === 204) return undefined as T;
       if (response.ok) return readJson<T>(response);
       if ((response.status === 401 || response.status === 403) && !refreshedToken) {
         this.tokens.delete(tenantId);
@@ -597,4 +625,44 @@ export async function assignLicense(
     addLicenses: change.add ? [{ skuId: change.add, disabledPlans: [] }] : [],
     removeLicenses: [...change.remove],
   });
+}
+
+/** What offboarding reads back about a leaver (ADR-029). Null when the user no longer exists. */
+export interface SignInState {
+  accountEnabled: boolean | null;
+  /** Sessions issued before this are revoked. */
+  sessionsValidFrom: string | null;
+}
+
+export async function readSignInState(
+  client: GraphClient,
+  tenantId: string,
+  userId: string,
+): Promise<SignInState | null> {
+  if (!ID.test(userId)) throw new Error('Invalid user ID');
+  const body = await client.getOptional<{
+    accountEnabled?: unknown;
+    signInSessionsValidFromDateTime?: unknown;
+  }>(tenantId, `/users/${userId}?$select=id,accountEnabled,signInSessionsValidFromDateTime`);
+  if (!body) return null;
+  const since = body.signInSessionsValidFromDateTime;
+  if (since !== undefined && since !== null && typeof since !== 'string') {
+    throw new MicrosoftError('invalid_response');
+  }
+  return {
+    accountEnabled: typeof body.accountEnabled === 'boolean' ? body.accountEnabled : null,
+    sessionsValidFrom: typeof since === 'string' ? since : null,
+  };
+}
+
+/** Blocks sign-in, with the actions app (ADR-029). Repeating it changes nothing. */
+export async function blockSignIn(client: GraphClient, tenantId: string, userId: string) {
+  if (!ID.test(userId)) throw new Error('Invalid user ID');
+  await client.patch(tenantId, `/users/${userId}`, { accountEnabled: false });
+}
+
+/** Ends every session, with the actions app (ADR-029). Repeating it only ends them again. */
+export async function revokeSessions(client: GraphClient, tenantId: string, userId: string) {
+  if (!ID.test(userId)) throw new Error('Invalid user ID');
+  await client.post(tenantId, `/users/${userId}/revokeSignInSessions`, {});
 }

@@ -22,6 +22,9 @@ export const PERMISSIONS = [
   'audit.read',
   'billing.manage',
   'platform.feature.manage',
+  // Offboarding (ADR-029, D49).
+  'offboarding.request',
+  'offboarding.approve',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -51,6 +54,8 @@ export const ROLES = {
       'partner.relationship.manage',
       'audit.read',
       'billing.manage',
+      'offboarding.request',
+      'offboarding.approve',
     ],
   },
   business_it_admin: {
@@ -65,6 +70,7 @@ export const ROLES = {
       'optimization.read',
       'optimization.run',
       'audit.read',
+      'offboarding.request',
     ],
   },
   license_manager: {
@@ -99,6 +105,8 @@ export const ROLES = {
     ],
   },
   partner_technician: { scope: 'ORGANIZATION', permissions: ['org.read'] },
+  // Asks for a leaver's offboarding, and can do nothing else (D49).
+  hr_requester: { scope: 'ORGANIZATION', permissions: ['org.read', 'offboarding.request'] },
   partner_commercial: { scope: 'ORGANIZATION', permissions: ['org.read'] },
   migration_operator: { scope: 'ORGANIZATION', permissions: ['org.read'] },
   platform_admin: { scope: 'PLATFORM', permissions: ['platform.feature.manage'] },
@@ -144,8 +152,9 @@ export function hasPermission(granted: ReadonlySet<Permission>, required: Permis
 
 /**
  * What a customer may grant a partner's staff (ADR-024, decision D28): reading, running
- * assessments and proposing changes. Never approving or executing changes, members, billing, audit
- * or partner settings. The database enforces the same list on access_grants.
+ * assessments, proposing changes and asking for a leaver's offboarding (ADR-029). Never approving
+ * or executing changes, members, billing, audit or partner settings. The database enforces the same
+ * list on access_grants.
  */
 export const GRANTABLE_PERMISSIONS = [
   'org.read',
@@ -155,6 +164,7 @@ export const GRANTABLE_PERMISSIONS = [
   'optimization.run',
   'contract.read',
   'license.action.propose',
+  'offboarding.request',
 ] as const satisfies readonly Permission[];
 export type GrantablePermission = (typeof GRANTABLE_PERMISSIONS)[number];
 

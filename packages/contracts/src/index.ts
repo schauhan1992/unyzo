@@ -10,3 +10,4 @@ export {
   MAX_CHANGE_LINES,
 } from './license-changes.js';
 export { RECONCILIATION_CHECKS, RECONCILIATION_WINDOW_DAYS } from './reconciliation.js';
+export { OFFBOARDING_STATUSES, OFFBOARDING_STEPS } from './offboarding.js';

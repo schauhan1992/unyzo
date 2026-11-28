@@ -658,3 +658,55 @@ export interface Reconciliation {
   open: number;
   data: ReconciliationItem[];
 }
+
+export type OffboardingStepName =
+  | 'BLOCK_SIGN_IN'
+  | 'REVOKE_SESSIONS'
+  | 'HOLDS_CHECKED'
+  | 'MAILBOX_SHARED'
+  | 'MAILBOX_ACCESS'
+  | 'ONEDRIVE_HANDOVER';
+
+/** A leaver's offboarding (ADR-029). */
+export interface OffboardingSummary {
+  id: string;
+  connectionId: string;
+  user: { objectId: string; userPrincipalName: string; displayName: string | null };
+  lastDay: string;
+  manager: { objectId: string; userPrincipalName: string } | null;
+  reason: string;
+  status:
+    'REQUESTED' | 'APPROVED' | 'CUTTING_OFF' | 'CHECKLIST' | 'COMPLETED' | 'REJECTED' | 'CANCELLED';
+  requestedBy: { id: string; displayName: string } | null;
+  viaPartner: { id: string; name: string } | null;
+  createdAt: string;
+  approvedBy: { id: string; displayName: string } | null;
+  approvedAt: string | null;
+  cutOffBy: { id: string; displayName: string } | null;
+  cutOffAt: string | null;
+  closedBy: { id: string; displayName: string } | null;
+  closedAt: string | null;
+  closeNote: string | null;
+  licenseRequest: { id: string; status: string } | null;
+  completedAt: string | null;
+}
+
+export interface Offboarding extends OffboardingSummary {
+  steps: {
+    step: OffboardingStepName;
+    automatic: boolean;
+    status: 'PENDING' | 'QUEUED' | 'RUNNING' | 'DONE' | 'NOT_NEEDED' | 'MANUAL';
+    error: string | null;
+    note: string | null;
+    doneBy: { id: string; displayName: string } | null;
+    doneAt: string | null;
+  }[];
+  licenses: { skuId: string; partNumber: string | null; source: 'DIRECT' | 'GROUP' }[];
+}
+
+export interface LeaverCandidate {
+  objectId: string;
+  userPrincipalName: string;
+  displayName: string | null;
+  accountEnabled: boolean | null;
+}
