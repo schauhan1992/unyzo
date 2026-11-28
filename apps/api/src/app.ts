@@ -28,6 +28,8 @@ import { FeatureFlagsService } from './modules/feature-flags.service.js';
 import { PlatformFeatureFlagsController } from './modules/platform-feature-flags.controller.js';
 import { PartnersController } from './modules/partners.controller.js';
 import { PartnersService } from './modules/partners.service.js';
+import { PortfolioController } from './modules/portfolio.controller.js';
+import { PortfolioService } from './modules/portfolio.service.js';
 import { PlatformOptimizationController } from './modules/platform-optimization.controller.js';
 import { PlatformOptimizationService } from './modules/platform-optimization.service.js';
 import { SessionsService } from './modules/sessions.service.js';
@@ -70,6 +72,7 @@ const SHARED_CONTROLLERS = [
   PlatformFeatureFlagsController,
   PlatformOptimizationController,
   PartnersController,
+  PortfolioController,
 ];
 
 /** Every controller the API can register, for the contract coverage test. */
@@ -125,6 +128,7 @@ class AppModule {
         OptimizationService,
         PlatformOptimizationService,
         PartnersService,
+        PortfolioService,
         {
           provide: MICROSOFT_GRAPH,
           inject: [ENTRA_FETCH],

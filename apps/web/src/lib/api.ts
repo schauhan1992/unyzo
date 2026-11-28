@@ -97,10 +97,13 @@ export async function apiSend(
  */
 export async function apiDownload(
   path: string,
-  organizationId: string,
+  // Null for routes about the person rather than one organization, such as the portfolio.
+  organizationId: string | null,
 ): Promise<{ kind: 'ok'; response: Response } | { kind: 'failed'; code: string | null }> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
-  const headers: Record<string, string> = { 'x-organization-id': organizationId };
+  const headers: Record<string, string> = organizationId
+    ? { 'x-organization-id': organizationId }
+    : {};
   if (token) headers['authorization'] = `Bearer ${token}`;
   let upstream: Response;
   try {
@@ -515,4 +518,47 @@ export interface PartnerInvitation {
   createdAt: string;
   expiresAt: string;
   usedAt: string | null;
+}
+
+/** A partner's portfolio (ADR-025): each figure only where the customer granted it. */
+type Granted<T> = { granted: false } | ({ granted: true } & T);
+
+export interface PortfolioCustomer {
+  customer: { id: string; name: string; currency: string };
+  partner: { id: string; name: string };
+  grant: { id: string; permissions: string[]; validUntil: string };
+  connection: Granted<{
+    connection: {
+      id: string;
+      status: Connection['status'];
+      lastSyncedAt: string | null;
+      lastSyncError: string | null;
+    } | null;
+  }>;
+  licenses: Granted<{ totals: { purchased: number; assigned: number; available: number } | null }>;
+  assessment: Granted<{
+    assessment: {
+      id: string;
+      createdAt: string;
+      signedOff: boolean;
+      potentialMonthly: string;
+      realizableNowMonthly: string;
+      realizableAtRenewalMonthly: string;
+    } | null;
+  }>;
+  renewals: Granted<{ dueIn90Days: number; nextDecideBy: string | null }>;
+}
+
+export interface PortfolioRenewal {
+  customer: { id: string; name: string };
+  currency: string;
+  subscriptionId: string;
+  skuPartNumber: string;
+  totalLicenses: number;
+  renewsOn: string | null;
+  decideBy: string | null;
+  daysToDecide: number | null;
+  stage: Renewal['stage'];
+  monthlyCost: string | null;
+  decision: RenewalChoice | null;
 }

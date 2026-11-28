@@ -12,7 +12,6 @@ import type { Access } from '@unyzo/contracts';
 import {
   hasPermission,
   organizationPermissionsForRoles,
-  permissionsForGrant,
   platformPermissionsForRoles,
   type Permission,
 } from '@unyzo/authorization';
@@ -27,7 +26,6 @@ import {
 } from '@unyzo/database';
 import {
   isUuid,
-  trustGrantedTenantContext,
   trustTenantContext,
   withIdentityLookupTransaction,
   withTenantTransaction,
@@ -37,6 +35,7 @@ import { and, eq } from 'drizzle-orm';
 import type pg from 'pg';
 import { AUTH_PROVIDER, PG_POOL } from '../tokens.js';
 import { ApiError } from './errors.js';
+import { checkGrantAsCustomer, findLiveGrants, grantedTenant } from './grants.js';
 import type { Actor, UnyzoRequest } from './request.js';
 
 /** Set from each route's contract (see contract.ts). A route without one is denied. */
@@ -226,51 +225,22 @@ export class AccessGuard implements CanActivate {
     };
 
     // As the user: the grants naming them (row-level security shows a person only their own).
-    const candidate = await withUserTransaction(this.pool, actor.userId, async (_db, client) => {
-      const { rows } = await client.query<{ id: string; provider_org_id: string }>(
-        `SELECT g.id, g.provider_org_id
-         FROM access_grants g
-         JOIN organization_members m
-           ON m.id = g.principal_membership_id AND m.organization_id = g.provider_org_id
-         JOIN organizations provider ON provider.id = g.provider_org_id
-         JOIN organizations customer ON customer.id = g.customer_org_id
-         WHERE g.customer_org_id = $1 AND m.user_id = $2 AND m.status = 'ACTIVE'
-           AND provider.status = 'ACTIVE' AND customer.status = 'ACTIVE'
-           AND g.revoked_at IS NULL AND g.valid_until > now()
-         ORDER BY g.valid_until DESC, g.id
-         LIMIT 1`,
-        [organizationId, actor.userId],
-      );
-      return rows[0];
+    const [candidate] = await findLiveGrants(this.pool, actor.userId, {
+      customerOrganizationId: organizationId,
+      limit: 1,
     });
     if (!candidate) throw await denied();
 
     // As the customer: the grant is still live and its relationship is active. Read again here,
     // because a person can't see relationships, and so a revocation in between is never missed.
-    const tenant = trustGrantedTenantContext(organizationId, actor.userId, {
-      id: candidate.id,
-      providerOrganizationId: candidate.provider_org_id,
-    });
-    const actions = await withTenantTransaction(this.pool, tenant, async (_db, client) => {
-      const { rows } = await client.query<{ actions: string[] }>(
-        `SELECT g.actions
-         FROM access_grants g
-         JOIN organization_relationships r
-           ON r.id = g.relationship_id AND r.provider_org_id = g.provider_org_id
-          AND r.customer_org_id = g.customer_org_id
-         WHERE g.id = $1 AND g.customer_org_id = $2 AND r.status = 'ACTIVE'
-           AND g.revoked_at IS NULL AND g.valid_until > now()`,
-        [candidate.id, organizationId],
-      );
-      return rows[0]?.actions;
-    });
-    if (!actions) throw await denied();
+    const tenant = grantedTenant(actor.userId, candidate);
+    const permissions = await checkGrantAsCustomer(this.pool, tenant);
+    if (!permissions) throw await denied();
 
-    const permissions = permissionsForGrant(actions);
     if (!hasPermission(permissions, required)) {
       await this.auditDenial(request, actor, organizationId, 'MISSING_PERMISSION', required, {
         grantId: candidate.id,
-        organizationId: candidate.provider_org_id,
+        organizationId: candidate.partnerOrganizationId,
       });
       throw new ApiError(403, 'PERMISSION_DENIED', 'You do not have permission to do this');
     }

@@ -168,23 +168,28 @@ export class CommercialService {
    * soonest deadline first. Dates nobody knows stay null: nothing is guessed.
    */
   renewals(tenant: TrustedTenantContext) {
-    return withTenantTransaction(this.pool, tenant, async (_db, client) => {
-      const { rows: org } = await client.query<{ currency: string; today: string }>(
-        'SELECT currency, current_date::text AS today FROM organizations WHERE id = $1',
-        [tenant.organizationId],
-      );
-      const organization = org[0];
-      if (!organization) throw new ApiError(404, 'NOT_FOUND', 'Organization not found');
-      const { rows } = await client.query<RenewalRow>(RENEWALS_QUERY, [
-        tenant.organizationId,
-        organization.currency,
-      ]);
-      return {
-        currency: organization.currency,
-        today: organization.today,
-        data: rows.map(toRenewalView),
-      };
-    });
+    return withTenantTransaction(this.pool, tenant, (_db, client) =>
+      this.renewalsIn(client, tenant),
+    );
+  }
+
+  /** The same, in a transaction the caller already opened in the tenant's context (ADR-025). */
+  async renewalsIn(client: pg.PoolClient, tenant: TrustedTenantContext) {
+    const { rows: org } = await client.query<{ currency: string; today: string }>(
+      'SELECT currency, current_date::text AS today FROM organizations WHERE id = $1',
+      [tenant.organizationId],
+    );
+    const organization = org[0];
+    if (!organization) throw new ApiError(404, 'NOT_FOUND', 'Organization not found');
+    const { rows } = await client.query<RenewalRow>(RENEWALS_QUERY, [
+      tenant.organizationId,
+      organization.currency,
+    ]);
+    return {
+      currency: organization.currency,
+      today: organization.today,
+      data: rows.map(toRenewalView),
+    };
   }
 
   /**
