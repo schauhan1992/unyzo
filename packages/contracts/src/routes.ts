@@ -4,6 +4,7 @@ import { FEATURE_FLAG_KEYS } from '@unyzo/feature-flags';
 import { z } from 'zod';
 import { defineRoute } from './contract.js';
 import { partnerRoutes } from './partners.js';
+import { portfolioRoutes } from './portfolio.js';
 
 // Responses use strict objects, so a handler that starts returning an unexpected field fails
 // response checking instead of leaking it.
@@ -1299,6 +1300,7 @@ export const routes = {
   }),
 
   ...partnerRoutes,
+  ...portfolioRoutes,
 } as const;
 
 export type Routes = typeof routes;

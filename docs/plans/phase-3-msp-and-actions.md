@@ -2,7 +2,10 @@
 
 - **Status:** Approved by the owner on 2026-11-28, as written, with decisions D21 to D26 as recommended
   (section 6). D25 also settles Migration Studio's M3. Slice 1 (secrets and the permission list,
-  ADR-023) and slice 2 (partners and grants, ADR-024) are built; slices 3 to 7 are not.
+  ADR-023), slice 2 (partners and grants, ADR-024) and slice 3 (the portfolio, ADR-025) are built; the
+  rest are not.
+- **Order changed:** on 2026-11-28 the owner chose the Master Product Plan's order after the
+  portfolio slice (section 8).
 - **Date:** 2026-11-28
 - **PRD scope:** UNY-031 to UNY-042 (section 10, Phase 3), with sections 2, 3 and 3.1 (the trust
   model), 6.1 and 6.2, 8 (`/v1/relationships`, `/v1/action-requests`), DO 06, 12, 27 and 29, DON'T 01
@@ -186,3 +189,76 @@ UNY-031, 032 and 041. Nothing here changes Microsoft 365.
 | D28 | Which permissions can a customer grant?   | **Read and propose:** licenses, users, optimization, contracts and renewals, running assessments, proposing changes. Not approving, members, billing or partner settings |
 | D29 | How long can a grant last?                | **Up to one year, 90 days by default,** renewable by the customer                                                                                                        |
 | D30 | Can a grant be limited to one connection? | **Not in slice 2:** a grant covers the customer's whole organization. Per-connection limits come later if needed                                                         |
+
+## 8. Owner decision: the Master Product Plan's order (2026-11-28)
+
+The owner compared this plan with the Unyzo Master Product Plan (November 2026, planning edition) and
+chose its order for what follows the portfolio. The owner's words: "Product plan's order".
+
+| Order | Work                                                                | Was                 |
+| ----- | ------------------------------------------------------------------- | ------------------- |
+| 1     | Slice 3: the MSP portfolio                                          | Unchanged           |
+| 2     | Microsoft 365 administration writes: license changes with approvals | Slices 4 and 5      |
+| 3     | Onboarding and offboarding (the product plan's IT automation)       | New: not in the PRD |
+| 4     | Billing                                                             | Slice 6             |
+| 5     | Migration Studio                                                    | PRD Phase 4         |
+
+- **License changes** keep this plan's design: separate write consent (D22), dry runs, four-eyes
+  approval (D23), one checked write per user (AT-013 to AT-015), and the actions in D24.
+- **Onboarding and offboarding** get their own design, for approval, before any code. The product plan
+  requires checking retention, legal hold, mailbox size and licensing before removing anything.
+- **Billing:** the product plan proposes per-user tiers (Free, Business, Professional, Enterprise, MSP)
+  where ADR-018 sells modules. Which model billing follows is decided when that slice starts.
+- **The live session** (slice 7) still needs a licensed tenant that allows changes. It runs when one is
+  available.
+
+## 9. Slice 3 design: the partner portfolio
+
+Built as designed below; ADR-025 has the details.
+
+UNY-033 (portfolio), 034 (renewals across customers) and 042 (exports). Read only: nothing changes in
+Microsoft 365 or in any customer's data.
+
+### Whose portfolio
+
+A partner sees customer data only through a grant to a named person (ADR-024). So the portfolio is
+**each person's**: the customers that granted them access, read one customer at a time through that
+grant, with the same checks as every other request. A partner admin with no grants sees the
+relationships on the Partners page, but no customer data.
+
+### What it shows, per customer
+
+| Figure                                                        | Needs (granted by the customer) |
+| ------------------------------------------------------------- | ------------------------------- |
+| The grant: partner, permissions and end date                  | Always                          |
+| Connection health: status, last sync, sync errors             | `connection.read`               |
+| Licenses: bought, assigned, spare                             | `license.read`                  |
+| The latest assessment: date, potential and realizable savings | `optimization.read`             |
+| Renewals: how many in the next 90 days, the nearest deadline  | `contract.read`                 |
+
+A figure the customer didn't grant shows as "not granted", never as zero. A customer whose grant ends
+or is revoked disappears on the next load.
+
+### Renewals across customers
+
+Every granted customer's renewals in one list, soonest notice deadline first, with the customer's name:
+the slice 5 pipeline, for each customer that granted `contract.read`.
+
+### Exports
+
+Two CSV files: the portfolio (one row per customer) and renewals across customers. Each counts as an
+export of that customer's data, so it's recorded in each customer's audit log, through the grant.
+
+### Screens
+
+A **Portfolio** page, shown to anyone holding a live grant: the table of customers, the renewals list,
+and the two downloads. Selecting a customer opens it through the grant, as the switcher does now.
+
+### Decisions for the owner
+
+| #   | Decision                                  | Confirmed by the owner on 2026-11-28                                                         |
+| --- | ----------------------------------------- | -------------------------------------------------------------------------------------------- |
+| D31 | Whose portfolio is it?                    | **Each person's own grants.** A partner admin needs grants of their own to see customer data |
+| D32 | What does it show per customer?           | **Connection health, licenses, the latest assessment and renewals,** each only where granted |
+| D33 | Are portfolio exports audited, and where? | **Yes, in each customer's own audit log,** like the existing exports                         |
+| D34 | How many customers per person?            | **Up to 200,** loaded together. Paging comes later if a partner outgrows it                  |

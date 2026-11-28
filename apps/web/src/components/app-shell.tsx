@@ -21,6 +21,9 @@ const ADMIN: NavItem[] = [
   { href: '/audit', label: 'Audit log', icon: 'audit' },
 ];
 
+/** Shown to anyone a customer granted access, through a partner (ADR-025). */
+const PARTNER: NavItem[] = [{ href: '/portfolio', label: 'Portfolio', icon: 'partners' }];
+
 const PLATFORM: NavItem[] = [
   { href: '/platform/feature-flags', label: 'Feature flags', icon: 'flags' },
   { href: '/platform/optimization', label: 'Platform defaults', icon: 'settings' },
@@ -63,6 +66,12 @@ export function AppShell({
       <Brand />
       <p className="nav-section">Workspace</p>
       <NavLinks items={WORKSPACE} label="Main" />
+      {me.grants.length > 0 ? (
+        <>
+          <p className="nav-section">Customers</p>
+          <NavLinks items={PARTNER} label="Customers" />
+        </>
+      ) : null}
       <p className="nav-section">Administration</p>
       <NavLinks items={admin} label="Administration" />
       {me.platformPermissions.includes('platform.feature.manage') ? (

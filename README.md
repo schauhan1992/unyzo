@@ -139,6 +139,7 @@ The following are not built yet:
 - **API contract:** the web app does not yet use generated client types, and the OpenAPI document is not checked by a full validator.
 - **Microsoft 365 (Phase 1, slices 1–4):** connecting, disconnecting and reconnecting, license and user syncing, the dashboard, user search and filters, and CSV export work against a fake Microsoft only. Friendly product names and group names are not built yet.
 - **Optimization (Phase 2):** slices 1 to 5 (user activity, subscriptions, contract terms, the price book, assessments with rules OPT-001 to 009 (OPT-009 flags premium plans used only for mail, as a possible saving needing confirmation), savings estimates, the review workflow, renewals with recorded decisions, and a signed-off assessment report with CSV export) are built against a fake Microsoft. Verified savings and a server-made PDF are not built yet, and the live check on a licensed tenant (slice 6) is deferred to the first pilot.
-- **Partner access (Phase 3 slice 2, ADR-024):** customers invite partners with a code, approve them,
+- **Partner access (Phase 3 slices 2 and 3, ADR-024 and ADR-025):** customers invite partners with a code, approve them,
   and grant named staff read and propose permissions for up to a year, revocable at once. The
-  cross-customer portfolio, license actions and billing are not built yet.
+  portfolio (ADR-025) shows each partner staff member the customers that granted them access, with
+  renewals across them and CSV exports. License actions and billing are not built yet.
