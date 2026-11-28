@@ -2,8 +2,9 @@
 
 - **Status:** Approved by the owner on 2026-11-28, as written, with decisions D21 to D26 as recommended
   (section 6). D25 also settles Migration Studio's M3. Slice 1 (secrets and the permission list,
-  ADR-023), slice 2 (partners and grants, ADR-024), slice 3 (the portfolio, ADR-025) and slice 4
-  (write consent, change requests and approvals, ADR-026) are built; the rest are not.
+  ADR-023), slice 2 (partners and grants, ADR-024), slice 3 (the portfolio, ADR-025), slice 4
+  (write consent, change requests and approvals, ADR-026) and slice 5 (running approved changes,
+  ADR-027) are built; the rest are not.
 - **Order changed:** on 2026-11-28 the owner chose the Master Product Plan's order after the
   portfolio slice (section 8).
 - **Date:** 2026-11-28
@@ -379,3 +380,89 @@ notifications. Groups (D24).
 | D36 | Where does a request start?     | **Both:** from approved recommendations (OPT-002, 003, 004, 005, 009) or by hand |
 | D37 | How long does an approval last? | **14 days,** then it expires and needs a new dry run and approval                |
 | D38 | How big can a request be?       | **Up to 50 users,** one change each                                              |
+
+## 11. Slice 5 design: running approved changes, checked in Microsoft
+
+UNY-038. **The first slice that writes to a customer's tenant.** An approved request (slice 4,
+ADR-026) runs only when a person starts it, one Microsoft call per user, each read back afterwards.
+Decisions D39 to D42 were confirmed by the owner on 2026-11-28, and the owner approved this section
+the same day. Subscription reconciliation (UNY-035) moves to its own slice (D42).
+
+Built as designed below (ADR-027 has the details), with one addition and one gap. Added: **Close**
+for a request that finished with failures, so its users can be asked for again. Not built: linking an
+applied recommendation to its request on Optimize; it shows as applied, with a note.
+
+### Starting a run (D39)
+
+- **Run** appears on an approved request, for someone with `license.action.execute` (the IT admin
+  role). It isn't grantable, so partner staff never run changes. The runner may be anyone with the
+  permission, including the requester: the four eyes are the requester and the approver (D23).
+- **Refused** when the approval has expired (D37), or write access is no longer allowed: the actions
+  app's permission is checked again from a fresh token first (ADR-026).
+- Starting queues the lines that passed the dry run; refused lines are skipped and stay as they were.
+  The request becomes **Running**, and the run is audited with who started it.
+
+### Each user, in the worker
+
+The worker runs the lines one at a time per tenant, in order, holding a lease like syncs do (ADR-011),
+so a crashed worker's line is picked up again. For each user:
+
+1. **Read Microsoft now** with the read-only app. If the user's licenses differ from what the dry run
+   saw, the line **fails without writing**: something changed after approval (AT-013).
+2. **Already done?** If Microsoft already shows the requested change (for example, a previous attempt
+   wrote it and then crashed), nothing is written: go to step 4. This is what makes a repeat safe
+   (AT-014), since Microsoft documents no idempotency for this call.
+3. **Write once**, with the actions app: `POST /users/{id}/assignLicense` with `addLicenses` and
+   `removeLicenses` together, so a swap can't half-apply. Before calling, the line is marked as
+   writing, so a crash mid-call is known.
+   - Microsoft refuses it (a 400, such as no seat left): the line **fails**, with Microsoft's code.
+   - Throttled (429): wait as Microsoft asks and try the same call again: it wasn't applied.
+   - No answer, a timeout or a 5xx: the outcome is **unknown**. Nothing is retried blindly: step 4
+     decides (AT-015, DON'T 15).
+4. **Read back.** Only when Microsoft shows the change is the line **done**, and its recommendation
+   marked applied (D41), recorded as an ordinary review step by the runner. If not, the line fails
+   with what Microsoft shows.
+
+A failed line doesn't stop the others (D40). Each line's outcome, and Microsoft's error code if any,
+goes in the customer's audit log, under the person who started the run.
+
+### When it finishes
+
+| Request status | Meaning                                            |
+| -------------- | -------------------------------------------------- |
+| Running        | Lines are queued or being written                  |
+| Completed      | Every line that ran is done and shown in Microsoft |
+| Partly done    | Some lines are done, some failed                   |
+| Failed         | No line got done                                   |
+
+**Retry failed lines** (by someone with `license.action.execute`) queues the failed lines again,
+always starting at step 1, so a retry never writes over a change made since. A retried line still
+needs the approval to be unexpired. Closing a finished request frees its users for new requests.
+
+### Screens
+
+- **A request:** **Run** with a confirmation saying exactly how many users change in Microsoft; while
+  running, each line's progress; afterwards each line's outcome, and **Retry failed lines**.
+- **Changes:** a **Running** and **Finished** group.
+- **Optimize:** recommendations applied through a run show as applied, with the request linked.
+
+### Tests and the live check
+
+Against the fake Microsoft, which gains `assignLicense` with seats, group-only refusals, throttling,
+timeouts after applying and timeouts before applying. Deliberate breaks as usual, especially for
+blind retries and writes after a change. The live check against a tenant that allows changes stays
+slice 7 (section 4).
+
+### Not in this slice
+
+Subscription reconciliation (UNY-035, D42: its own slice next). Scheduling a run for later. Changing
+groups (D24). Email notifications.
+
+### Decisions for the owner
+
+| #   | Decision                               | Confirmed by the owner on 2026-11-28                                         |
+| --- | -------------------------------------- | ---------------------------------------------------------------------------- |
+| D39 | Who starts an approved request?        | **A person with `license.action.execute` clicks Run.** Approval never writes |
+| D40 | One user fails: what about the others? | **They go ahead.** A failed line is retried only after reading Microsoft     |
+| D41 | When is a recommendation applied?      | **When Microsoft shows the change** on reading it back                       |
+| D42 | Subscription reconciliation (UNY-035)? | **Its own slice,** right after this one                                      |

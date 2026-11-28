@@ -6,5 +6,6 @@ export {
   CHECK_REASONS,
   DRY_RUN_FRESH_HOURS,
   LICENSE_CHANGE_STATUSES,
+  LINE_RUN_STATUSES,
   MAX_CHANGE_LINES,
 } from './license-changes.js';

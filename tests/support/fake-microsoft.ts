@@ -11,6 +11,21 @@ const TOKEN_URL = /^https:\/\/login\.microsoftonline\.com\/([0-9a-f-]{36})\/oaut
 type Permission = (typeof REQUESTED_PERMISSIONS)[number];
 const REPORT_HOST = 'https://reports.office.com/data/download/';
 
+/** The parts of a Graph user that assignLicense changes. */
+interface GraphUserShape {
+  id: string;
+  usageLocation?: string | null;
+  assignedLicenses: { skuId: string; disabledPlans: string[] }[];
+  licenseAssignmentStates: {
+    skuId: string;
+    assignedByGroup: string | null;
+    state: string;
+    error: string;
+    disabledPlans: string[];
+    lastUpdatedDateTime: string;
+  }[];
+}
+
 interface FakeTenant {
   consented: boolean;
   permissions: Set<Permission>;
@@ -55,6 +70,23 @@ export class FakeMicrosoft {
   readonly actionsConsent = new Map<string, string[]>();
   /** Every Graph call as `METHOD path`, to prove nothing but reads happened. */
   readonly graphCalls: string[] = [];
+  /** Actions-app tokens, and the tenant and permissions each was issued with. */
+  private readonly actionsTokens = new Map<string, { tenantId: string; roles: string[] }>();
+  /**
+   * What the next assignLicense calls do, in order, before normal handling (ADR-027):
+   * - `throttle`: a 429, nothing applied.
+   * - `fail-before`: a 503, nothing applied.
+   * - `fail-after`: applied, then a 503, so the caller can't know.
+   * - `timeout-after`: applied, then no answer at all.
+   * - `ignore`: answered 200 but nothing applied, as if Microsoft dropped it.
+   */
+  readonly assignBehaviors: (
+    'throttle' | 'fail-before' | 'fail-after' | 'timeout-after' | 'ignore'
+  )[] = [];
+  /** assignLicense calls that changed a user, for counting writes. */
+  assignApplied = 0;
+  /** Runs while an assignLicense call is in flight, to see what Unyzo recorded before calling. */
+  onAssign: ((path: string) => Promise<void>) | null = null;
   tokenRequests = 0;
   graphRequests: string[] = [];
   /** Largest users page, whatever `$top` asks for. Graph's own limit is 999. */
@@ -196,14 +228,101 @@ export class FakeMicrosoft {
     }
     const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
     const claims = roles.length > 0 ? { tid: tenantId, roles } : { tid: tenantId };
-    const token = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode(claims)}.fake-signature`;
+    const token = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode(claims)}.fake-signature-${randomUUID()}`;
+    this.actionsTokens.set(token, { tenantId, roles });
     return Response.json({ token_type: 'Bearer', expires_in: 3599, access_token: token });
+  }
+
+  /**
+   * POST /users/{id}/assignLicense, with the actions app only, as Microsoft documents it: adds and
+   * removes together, or not at all. Refusals use made-up but realistic codes, checked as data.
+   */
+  private async assignLicense(path: string, init: RequestInit | undefined): Promise<Response> {
+    const authorization = new Headers(init?.headers).get('authorization') ?? '';
+    const actions = this.actionsTokens.get(authorization.replace(/^Bearer /, ''));
+    if (!actions || !this.actionsConsent.has(actions.tenantId)) {
+      return Response.json({ error: { code: 'InvalidAuthenticationToken' } }, { status: 401 });
+    }
+    if (!actions.roles.includes('LicenseAssignment.ReadWrite.All')) {
+      return Response.json({ error: { code: 'Authorization_RequestDenied' } }, { status: 403 });
+    }
+    if (this.onAssign) await this.onAssign(path);
+    const behavior = this.assignBehaviors.shift();
+    if (behavior === 'throttle') {
+      return new Response('', { status: 429, headers: { 'retry-after': '1' } });
+    }
+    if (behavior === 'fail-before') return new Response('', { status: 503 });
+    if (behavior === 'ignore') return Response.json({});
+
+    const tenant = this.tenant(actions.tenantId);
+    const userId = /^\/users\/([0-9a-f-]{36})\/assignLicense$/.exec(path)?.[1];
+    const target = (tenant.users as GraphUserShape[]).find((u) => u.id === userId);
+    if (!target) {
+      return Response.json({ error: { code: 'Request_ResourceNotFound' } }, { status: 404 });
+    }
+    const body = JSON.parse(String(init?.body)) as {
+      addLicenses: { skuId: string }[];
+      removeLicenses: string[];
+    };
+    const direct = (sku: string) =>
+      target.licenseAssignmentStates.some((s) => s.skuId === sku && !s.assignedByGroup);
+    for (const sku of body.removeLicenses) {
+      if (!direct(sku)) {
+        return Response.json({ error: { code: 'Request_BadRequest' } }, { status: 400 });
+      }
+    }
+    const skus = tenant.skus as {
+      skuId: string;
+      consumedUnits: number;
+      prepaidUnits: { enabled: number };
+    }[];
+    for (const { skuId } of body.addLicenses) {
+      const owned = skus.find((s) => s.skuId === skuId);
+      if (!owned || owned.consumedUnits >= owned.prepaidUnits.enabled) {
+        return Response.json({ error: { code: 'NoLicensesAvailable' } }, { status: 400 });
+      }
+      if (!target.usageLocation) {
+        return Response.json({ error: { code: 'InvalidUsageLocation' } }, { status: 400 });
+      }
+    }
+    // Applied, all at once.
+    for (const sku of body.removeLicenses) {
+      target.licenseAssignmentStates = target.licenseAssignmentStates.filter(
+        (s) => s.skuId !== sku || s.assignedByGroup,
+      );
+      const owned = skus.find((s) => s.skuId === sku);
+      if (owned) owned.consumedUnits -= 1;
+    }
+    for (const { skuId } of body.addLicenses) {
+      target.licenseAssignmentStates.push({
+        skuId,
+        assignedByGroup: null,
+        state: 'Active',
+        error: 'None',
+        disabledPlans: [],
+        lastUpdatedDateTime: '2026-11-29T00:00:00Z',
+      });
+      const owned = skus.find((s) => s.skuId === skuId);
+      if (owned) owned.consumedUnits += 1;
+    }
+    target.assignedLicenses = [...new Set(target.licenseAssignmentStates.map((s) => s.skuId))].map(
+      (skuId) => ({ skuId, disabledPlans: [] }),
+    );
+    this.assignApplied += 1;
+    if (behavior === 'fail-after') return new Response('', { status: 503 });
+    if (behavior === 'timeout-after') return Promise.reject(new Error('The operation timed out'));
+    return Response.json({ id: target.id });
   }
 
   private async graph(url: string, init: RequestInit | undefined): Promise<Response> {
     const path = url.slice(GRAPH_BASE.length);
     this.graphRequests.push(path);
     this.graphCalls.push(`${init?.method ?? 'GET'} ${path}`);
+    if (init?.method === 'POST') {
+      if (/^\/users\/[0-9a-f-]{36}\/assignLicense$/.test(path))
+        return this.assignLicense(path, init);
+      return Response.json({ error: { code: 'NotFound' } }, { status: 404 });
+    }
     const queued = this.queued.shift();
     if (queued) return await queued();
     const replaced = this.intercept ? await this.intercept(path) : undefined;

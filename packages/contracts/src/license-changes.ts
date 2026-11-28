@@ -4,7 +4,7 @@ import { defineRoute } from './contract.js';
 /**
  * License change requests (ADR-026, Phase 3 slice 4). Write access is consented separately (D22); a
  * request is dry-run against Microsoft and approved by someone other than the requester (D23). Nothing
- * here writes to Microsoft 365: slice 5 runs approved requests.
+ * here writes to Microsoft 365 except a run (slice 5, ADR-027), which a person starts.
  */
 
 const timestamp = z.iso.datetime({ offset: true });
@@ -24,6 +24,21 @@ export const LICENSE_CHANGE_STATUSES = [
   'EXPIRED',
   'REJECTED',
   'CANCELLED',
+  // Slice 5 (ADR-027): running in Microsoft, and how it finished.
+  'RUNNING',
+  'COMPLETED',
+  'PARTLY_DONE',
+  'FAILED',
+] as const;
+
+/** Each user's progress in a run (ADR-027). */
+export const LINE_RUN_STATUSES = [
+  'NOT_RUN',
+  'SKIPPED',
+  'QUEUED',
+  'RUNNING',
+  'DONE',
+  'FAILED',
 ] as const;
 
 /**
@@ -64,6 +79,10 @@ const line = z.strictObject({
   recommendation: z.strictObject({ id: z.uuid(), ruleCode: z.string() }).nullable(),
   checkResult: z.enum(['OK', 'WARNING', 'REFUSED']),
   checkReasons: z.array(z.enum(CHECK_REASONS)),
+  runStatus: z.enum(LINE_RUN_STATUSES),
+  // Why it failed: Unyzo's reason, or Microsoft's error code when it refused the write.
+  runError: z.string().nullable(),
+  finishedAt: timestamp.nullable(),
 });
 
 const counts = z.strictObject({
@@ -93,6 +112,14 @@ const summary = z.strictObject({
   closedAt: timestamp.nullable(),
   closeNote: z.string().nullable(),
   counts,
+  runBy: person,
+  runStartedAt: timestamp.nullable(),
+  finishedAt: timestamp.nullable(),
+  progress: z.strictObject({
+    pending: z.number().int().min(0),
+    done: z.number().int().min(0),
+    failed: z.number().int().min(0),
+  }),
 });
 
 const detail = summary.extend({ lines: z.array(line) });
@@ -118,7 +145,7 @@ const step = (
   id: string,
   action: string,
   summaryText: string,
-  permission: 'license.action.propose' | 'license.action.approve',
+  permission: 'license.action.propose' | 'license.action.approve' | 'license.action.execute',
   errors: readonly { status: number; description: string }[] = [],
 ) =>
   defineRoute({
@@ -298,5 +325,36 @@ export const licenseChangeRoutes = {
     'Withdraw the request before it runs. The requester, or anyone who can approve',
     'license.action.propose',
     [{ status: 403, description: 'NOT_YOURS: only the requester or an approver' }],
+  ),
+
+  runLicenseChange: step(
+    'runLicenseChange',
+    'run',
+    'Start an approved request: the worker changes each user in Microsoft, once, and reads it back (D39)',
+    'license.action.execute',
+    [
+      { status: 409, description: 'APPROVAL_EXPIRED or WRITE_ACCESS_NOT_ALLOWED' },
+      { status: 502, description: 'MICROSOFT_UNAVAILABLE' },
+      { status: 503, description: 'WRITE_ACCESS_NOT_SET_UP' },
+    ],
+  ),
+
+  retryLicenseChange: step(
+    'retryLicenseChange',
+    'retry',
+    'Queue the failed users again. Each starts by reading Microsoft, so nothing is written over (AT-015)',
+    'license.action.execute',
+    [
+      { status: 409, description: 'APPROVAL_EXPIRED or WRITE_ACCESS_NOT_ALLOWED' },
+      { status: 502, description: 'MICROSOFT_UNAVAILABLE' },
+      { status: 503, description: 'WRITE_ACCESS_NOT_SET_UP' },
+    ],
+  ),
+
+  closeLicenseChange: step(
+    'closeLicenseChange',
+    'close',
+    'Close a request that finished with failures, freeing its users for new requests',
+    'license.action.execute',
   ),
 };

@@ -1,5 +1,8 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { createApp, loadConfig } from '@unyzo/api';
+import { LicenseRunEngine } from '@unyzo/inventory';
+import { GraphClient } from '@unyzo/microsoft-graph';
+import pg from 'pg';
 import type { RoleCode } from '@unyzo/authorization';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -18,7 +21,8 @@ import { Fixtures, uuidSequence } from '../support/fixtures.js';
 
 /**
  * License change requests (ADR-026, Phase 3 slice 4): separate write consent, dry runs against
- * Microsoft, and approval by someone else (D22, D23, D35 to D38). Nothing is written to Microsoft.
+ * Microsoft, and approval by someone else (D22, D23, D35 to D38). Then running them (ADR-027, slice
+ * 5): one write per user with the actions app, read back, never repeated blindly (D39 to D41).
  */
 
 const fixtures = new Fixtures(uuidSequence('e1000000'));
@@ -31,6 +35,8 @@ const WRITE = 'LicenseAssignment.ReadWrite.All';
 
 let app: NestExpressApplication;
 let microsoft: FakeMicrosoft;
+const workers = new pg.Pool({ connectionString: testEnv.workerUrl, max: 2 });
+const appDb = new pg.Pool({ connectionString: testEnv.appUrl, max: 3 });
 
 interface Person {
   userId: string;
@@ -248,6 +254,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
+  await workers.end();
+  await appDb.end();
   await fixtures.close();
 });
 
@@ -778,5 +786,474 @@ describe('Partners (D35, AT-016)', () => {
       [t.organizationId, proposed.id],
     );
     expect(events.rows).toEqual([{ via_organization_id: first.partner }]);
+  });
+});
+
+// ---- Running approved changes (ADR-027, Phase 3 slice 5) ----
+
+function runEngine() {
+  const options = { sleep: async () => undefined };
+  return new LicenseRunEngine({
+    workerPool: workers,
+    appPool: appDb,
+    graph: new GraphClient(
+      microsoft.fetch,
+      { clientId: INVENTORY_CLIENT_ID, clientSecret: INVENTORY_CLIENT_SECRET },
+      options,
+    ),
+    actionsGraph: new GraphClient(
+      microsoft.fetch,
+      { clientId: ACTIONS_CLIENT_ID, clientSecret: ACTIONS_CLIENT_SECRET },
+      options,
+    ),
+    retryBaseMs: 0,
+  });
+}
+
+/** Runs the worker until nothing is left to claim. */
+async function drain() {
+  const engine = runEngine();
+  const outcomes: string[] = [];
+  for (let i = 0; i < 50; i += 1) {
+    const batch = await engine.runOnce();
+    if (batch.claimed === 0) return outcomes;
+    outcomes.push(...batch.outcomes);
+  }
+  throw new Error('The worker never finished');
+}
+
+/** Replaces a user's licenses in the fake Microsoft, as if changed there directly. */
+function setLive(t: Tenant, name: string, licenses: { skuId: string; group?: string }[]) {
+  const users = (microsoft.tenants.get(t.tenantId)?.users ?? []) as { id: string }[];
+  const id = t.users[name];
+  microsoft.setUsers(
+    t.tenantId,
+    users.map((u) => (u.id === id ? { ...user(u.id, name, licenses), usageLocation: 'IN' } : u)),
+  );
+}
+
+function liveLicenses(t: Tenant, name: string) {
+  const users = (microsoft.tenants.get(t.tenantId)?.users ?? []) as {
+    id: string;
+    licenseAssignmentStates: { skuId: string; assignedByGroup: string | null }[];
+  }[];
+  return (users.find((u) => u.id === t.users[name])?.licenseAssignmentStates ?? [])
+    .map(
+      (s) =>
+        `${s.skuId === E5 ? 'E5' : s.skuId === E3 ? 'E3' : s.skuId}${s.assignedByGroup ? ' (group)' : ''}`,
+    )
+    .sort();
+}
+
+/** Asked by the IT admin, approved by the owner. */
+async function approvedRequest(t: Tenant, lines: Parameters<typeof manual>[1]) {
+  const created = await createAs(t.itAdmin, t, manual(t, lines));
+  return step(t.owner, t, created.id, 'approve');
+}
+
+const lineOf = (
+  body: { lines: (Line & { runStatus: string; runError: string | null })[] },
+  name: string,
+) => line(body, name) as Line & { runStatus: string; runError: string | null };
+
+async function detail(t: Tenant, id: string) {
+  return (
+    await api().get(`/v1/license-changes/${id}`).set(as(t.owner, t.organizationId)).expect(200)
+  ).body;
+}
+
+describe('Running approved changes (D39 to D41)', () => {
+  it('changes each user once, reads it back, and marks its recommendation applied', async () => {
+    const t = await tenant([
+      { id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Bob', synced: [{ skuId: E3 }] },
+      { id: fixtures.id(), name: 'Kiran', synced: [{ skuId: E3, group: GROUP }] },
+    ]);
+    const approved = await approvedRequest(t, [
+      { user: 'Alice', change: 'SWAP', removeSkuIds: [E5], addSkuId: E3 },
+      { user: 'Bob', change: 'REMOVE', removeSkuIds: [E3] },
+      // Refused by the dry run: skipped.
+      { user: 'Kiran', change: 'REMOVE', removeSkuIds: [E3] },
+    ]);
+
+    // The owner can approve but not run; partner staff never can.
+    await step(t.owner, t, approved.id, 'run', 403);
+    microsoft.graphCalls.length = 0;
+    const started = await step(t.itAdmin, t, approved.id, 'run');
+    expect(started).toMatchObject({
+      status: 'RUNNING',
+      runBy: { id: t.itAdmin.userId },
+      progress: { pending: 2, done: 0, failed: 0 },
+    });
+    expect(lineOf(started, 'Kiran').runStatus).toBe('SKIPPED');
+    // Starting writes nothing: the worker does, one user at a time.
+    expect(microsoft.graphCalls.filter((c) => c.startsWith('POST'))).toEqual([]);
+
+    await drain();
+    const finished = await detail(t, approved.id);
+    expect(finished).toMatchObject({
+      status: 'COMPLETED',
+      progress: { pending: 0, done: 2, failed: 0 },
+    });
+    expect(lineOf(finished, 'Alice').runStatus).toBe('DONE');
+    expect(liveLicenses(t, 'Alice')).toEqual(['E3']);
+    expect(liveLicenses(t, 'Bob')).toEqual([]);
+    expect(liveLicenses(t, 'Kiran')).toEqual(['E3 (group)']);
+    expect(microsoft.graphCalls.filter((c) => c.startsWith('POST'))).toHaveLength(2);
+    expect(microsoft.assignApplied).toBeGreaterThanOrEqual(2);
+
+    const actions = (await fixtures.auditEvents(t.organizationId)).map((e) => e.action);
+    expect(actions).toEqual(
+      expect.arrayContaining([
+        'license_change.run_started',
+        'license_change.user_changed',
+        'license_change.finished',
+      ]),
+    );
+    // Done users are free for a new request.
+    await createAs(
+      t.itAdmin,
+      t,
+      manual(t, [{ user: 'Alice', change: 'REMOVE', removeSkuIds: [E3] }]),
+    );
+  });
+
+  it('marks the recommendation applied only once Microsoft shows the change', async () => {
+    const t = await tenant([{ id: fixtures.id(), name: 'Bob', synced: [{ skuId: E5 }] }]);
+    const runId = fixtures.id();
+    await fixtures.admin.query(
+      `INSERT INTO optimization_runs (id, organization_id, connection_id, sync_run_id, inactive_days,
+         rule_versions, recommendation_count)
+       VALUES ($1, $2, $3, $4, 90, '{}', 1)`,
+      [runId, t.organizationId, t.connectionId, t.syncRunId],
+    );
+    const recommendation = fixtures.id();
+    await fixtures.admin.query(
+      `INSERT INTO recommendations (id, organization_id, optimization_run_id, rule_code,
+         rule_version, target_type, provider_user_object_id, sku_id, seats, confidence, risk,
+         evidence, status)
+       VALUES ($1, $2, $3, 'OPT-005', 1, 'USER', $4, $5, 1, 'MEDIUM', 'MEDIUM', '[]', 'APPROVED')`,
+      [recommendation, t.organizationId, runId, t.users['Bob'], E5],
+    );
+    const created = await createAs(t.itAdmin, t, {
+      from: 'RECOMMENDATIONS',
+      connectionId: t.connectionId,
+      reason: 'Assessment',
+      recommendationIds: [recommendation],
+    });
+    await step(t.owner, t, created.id, 'approve');
+    await step(t.itAdmin, t, created.id, 'run');
+
+    // Microsoft answers 200 but shows nothing: not applied (D41).
+    microsoft.assignBehaviors.push('ignore');
+    await drain();
+    const failed = await detail(t, created.id);
+    expect(failed.status).toBe('FAILED');
+    expect(lineOf(failed, 'Bob').runError).toBe('NOT_SHOWN_IN_MICROSOFT');
+    const before = await fixtures.admin.query('SELECT status FROM recommendations WHERE id = $1', [
+      recommendation,
+    ]);
+    expect(before.rows[0]).toEqual({ status: 'APPROVED' });
+
+    // Retried: read first, then written once, then shown.
+    await step(t.itAdmin, t, created.id, 'retry');
+    await drain();
+    expect((await detail(t, created.id)).status).toBe('COMPLETED');
+    const after = await fixtures.admin.query(
+      `SELECT r.status, e.from_status, e.to_status, e.changed_by_user_id
+       FROM recommendations r JOIN recommendation_status_events e ON e.recommendation_id = r.id
+       WHERE r.id = $1`,
+      [recommendation],
+    );
+    expect(after.rows).toEqual([
+      {
+        status: 'APPLIED',
+        from_status: 'APPROVED',
+        to_status: 'APPLIED',
+        changed_by_user_id: t.itAdmin.userId,
+      },
+    ]);
+  });
+
+  it('never writes over a change made after approval, and skips one already made (AT-013, AT-014)', async () => {
+    const t = await tenant([
+      { id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Bob', synced: [{ skuId: E5 }] },
+    ]);
+    const approved = await approvedRequest(t, [
+      { user: 'Alice', change: 'SWAP', removeSkuIds: [E5], addSkuId: E3 },
+      { user: 'Bob', change: 'REMOVE', removeSkuIds: [E5] },
+    ]);
+    // In Microsoft, after approval: someone gave Alice Visio, and removed Bob's E5 already.
+    setLive(t, 'Alice', [{ skuId: E5 }, { skuId: VISIO }]);
+    setLive(t, 'Bob', []);
+    await step(t.itAdmin, t, approved.id, 'run');
+    microsoft.graphCalls.length = 0;
+    await drain();
+
+    const finished = await detail(t, approved.id);
+    expect(finished.status).toBe('PARTLY_DONE');
+    expect(lineOf(finished, 'Alice')).toMatchObject({
+      runStatus: 'FAILED',
+      runError: 'CHANGED_SINCE_APPROVAL',
+    });
+    expect(lineOf(finished, 'Bob').runStatus).toBe('DONE');
+    expect(microsoft.graphCalls.filter((c) => c.startsWith('POST'))).toEqual([]);
+    expect(liveLicenses(t, 'Alice')).toEqual(['E5', VISIO].sort());
+  });
+
+  it('keeps going when Microsoft refuses one user, and retries only the failed ones (D40)', async () => {
+    const t = await tenant([
+      { id: fixtures.id(), name: 'Erin', synced: [] },
+      { id: fixtures.id(), name: 'Bob', synced: [{ skuId: E5 }] },
+    ]);
+    const approved = await approvedRequest(t, [
+      { user: 'Erin', change: 'ASSIGN', addSkuId: E3 },
+      { user: 'Bob', change: 'REMOVE', removeSkuIds: [E5] },
+    ]);
+    // The last E3 seat went elsewhere after the dry run.
+    const skus = microsoft.tenants.get(t.tenantId)?.skus as {
+      skuId: string;
+      consumedUnits: number;
+    }[];
+    const e3 = skus.find((s) => s.skuId === E3);
+    if (e3) e3.consumedUnits = 10;
+    await step(t.itAdmin, t, approved.id, 'run');
+    await drain();
+
+    const partly = await detail(t, approved.id);
+    expect(partly.status).toBe('PARTLY_DONE');
+    expect(lineOf(partly, 'Erin')).toMatchObject({
+      runStatus: 'FAILED',
+      runError: 'NoLicensesAvailable',
+    });
+    expect(lineOf(partly, 'Bob').runStatus).toBe('DONE');
+    const failedEvents = await fixtures.admin.query(
+      `SELECT metadata FROM audit_events WHERE organization_id = $1 AND action = 'license_change.user_failed'`,
+      [t.organizationId],
+    );
+    expect(failedEvents.rows[0]?.metadata).toMatchObject({ error: 'NoLicensesAvailable' });
+
+    // Erin is still held: a new request for her is refused until this one is closed or retried.
+    await createAs(t.owner, t, manual(t, [{ user: 'Erin', change: 'ASSIGN', addSkuId: E3 }]), 409);
+
+    if (e3) e3.consumedUnits = 9;
+    const retried = await step(t.itAdmin, t, approved.id, 'retry');
+    expect(retried).toMatchObject({
+      status: 'RUNNING',
+      progress: { pending: 1, done: 1, failed: 0 },
+    });
+    await drain();
+    expect((await detail(t, approved.id)).status).toBe('COMPLETED');
+    expect(liveLicenses(t, 'Erin')).toEqual(['E3']);
+    await step(t.itAdmin, t, approved.id, 'retry', 409);
+  });
+
+  it('reads Microsoft before trying again when a write’s outcome is unknown (AT-015)', async () => {
+    const t = await tenant([
+      { id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Bob', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Carol', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Dave', synced: [{ skuId: E5 }] },
+    ]);
+    const approved = await approvedRequest(t, [
+      { user: 'Alice', change: 'REMOVE', removeSkuIds: [E5] },
+      { user: 'Bob', change: 'REMOVE', removeSkuIds: [E5] },
+      { user: 'Carol', change: 'REMOVE', removeSkuIds: [E5] },
+      { user: 'Dave', change: 'REMOVE', removeSkuIds: [E5] },
+    ]);
+    // Applied but unanswered; not applied and failed; applied then timed out; throttled once.
+    microsoft.assignBehaviors.push('fail-after', 'fail-before', 'timeout-after', 'throttle');
+    microsoft.assignApplied = 0;
+    await step(t.itAdmin, t, approved.id, 'run');
+    microsoft.graphCalls.length = 0;
+    await drain();
+
+    const finished = await detail(t, approved.id);
+    expect(finished.status).toBe('COMPLETED');
+    for (const name of ['Alice', 'Bob', 'Carol', 'Dave']) expect(liveLicenses(t, name)).toEqual([]);
+    // Exactly one applied write per user: the unknown outcomes were read, never repeated blindly.
+    expect(microsoft.assignApplied).toBe(4);
+    // Alice and Carol: written once each. Bob: twice (the first wasn't applied). Dave: twice (throttled).
+    const posts = microsoft.graphCalls.filter((c) => c.startsWith('POST'));
+    expect(posts).toHaveLength(6);
+  });
+
+  it('a line found mid-write after a crash is read back, never written blindly', async () => {
+    const t = await tenant([
+      { id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Bob', synced: [{ skuId: E5 }] },
+    ]);
+    const approved = await approvedRequest(t, [
+      { user: 'Alice', change: 'SWAP', removeSkuIds: [E5], addSkuId: E3 },
+      { user: 'Bob', change: 'SWAP', removeSkuIds: [E5], addSkuId: E3 },
+    ]);
+    await step(t.itAdmin, t, approved.id, 'run');
+    // A worker died mid-call: both lines marked as writing, with an expired lease. Microsoft shows
+    // Alice changed, and Bob in a third state that's neither before nor after.
+    await fixtures.admin.query(
+      `UPDATE license_change_lines SET run_status = 'RUNNING', run_step = 'WRITING',
+         run_attempts = 1, claim_token = gen_random_uuid(), locked_until = now() - interval '1 minute'
+       WHERE request_id = $1`,
+      [approved.id],
+    );
+    setLive(t, 'Alice', [{ skuId: E3 }]);
+    setLive(t, 'Bob', [{ skuId: E5 }, { skuId: VISIO }]);
+    microsoft.graphCalls.length = 0;
+    await drain();
+
+    const finished = await detail(t, approved.id);
+    expect(lineOf(finished, 'Alice').runStatus).toBe('DONE');
+    expect(lineOf(finished, 'Bob')).toMatchObject({
+      runStatus: 'FAILED',
+      runError: 'UNEXPECTED_STATE',
+    });
+    expect(microsoft.graphCalls.filter((c) => c.startsWith('POST'))).toEqual([]);
+
+    // Closing frees the failed user; a closed request can't be retried.
+    const closed = await step(t.itAdmin, t, approved.id, 'close');
+    expect(closed.closedAt).not.toBeNull();
+    await step(t.itAdmin, t, approved.id, 'retry', 409);
+    await createAs(t.owner, t, manual(t, [{ user: 'Bob', change: 'REMOVE', removeSkuIds: [E5] }]));
+  });
+
+  it('refuses to start an expired approval, or once write access is gone', async () => {
+    const t = await tenant([
+      { id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Bob', synced: [{ skuId: E5 }] },
+    ]);
+    const expired = await approvedRequest(t, [
+      { user: 'Alice', change: 'REMOVE', removeSkuIds: [E5] },
+    ]);
+    await fixtures.admin.query(
+      `UPDATE license_change_requests
+       SET approved_at = now() - interval '15 days', approval_expires_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [expired.id],
+    );
+    expect((await step(t.itAdmin, t, expired.id, 'run', 409)).error.code).toBe('APPROVAL_EXPIRED');
+
+    const live = await approvedRequest(t, [{ user: 'Bob', change: 'REMOVE', removeSkuIds: [E5] }]);
+    microsoft.actionsConsent.set(t.tenantId, []);
+    expect((await step(t.itAdmin, t, live.id, 'run', 409)).error.code).toBe(
+      'WRITE_ACCESS_NOT_ALLOWED',
+    );
+    const { rows } = await fixtures.admin.query(
+      'SELECT write_access FROM provider_connections WHERE id = $1',
+      [t.connectionId],
+    );
+    expect(rows[0]).toEqual({ write_access: 'REMOVED' });
+    expect((await detail(t, live.id)).status).toBe('APPROVED');
+  });
+});
+
+describe('The worker’s safeguards (ADR-027)', () => {
+  it('records that it’s writing before calling, so a crash mid-call is known', async () => {
+    const t = await tenant([{ id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] }]);
+    const approved = await approvedRequest(t, [
+      { user: 'Alice', change: 'REMOVE', removeSkuIds: [E5] },
+    ]);
+    await step(t.itAdmin, t, approved.id, 'run');
+    const seen: string[] = [];
+    microsoft.onAssign = async () => {
+      const { rows } = await fixtures.admin.query<{ run_step: string }>(
+        'SELECT run_step FROM license_change_lines WHERE request_id = $1',
+        [approved.id],
+      );
+      seen.push(...rows.map((r) => r.run_step));
+    };
+    try {
+      await drain();
+    } finally {
+      microsoft.onAssign = null;
+    }
+    expect(seen).toEqual(['WRITING']);
+    expect((await detail(t, approved.id)).status).toBe('COMPLETED');
+  });
+
+  it('waits and tries again when Microsoft keeps throttling, rather than failing', async () => {
+    const t = await tenant([{ id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] }]);
+    const approved = await approvedRequest(t, [
+      { user: 'Alice', change: 'REMOVE', removeSkuIds: [E5] },
+    ]);
+    await step(t.itAdmin, t, approved.id, 'run');
+    // More 429s than one call's own retries: the line goes back in the queue, unapplied.
+    microsoft.assignBehaviors.push('throttle', 'throttle', 'throttle', 'throttle');
+    const outcomes = await drain();
+    expect(outcomes).toEqual(['retry', 'done']);
+    expect((await detail(t, approved.id)).status).toBe('COMPLETED');
+  });
+
+  it('changes one user at a time per tenant, and a worker that lost its claim saves nothing', async () => {
+    const t = await tenant([
+      { id: fixtures.id(), name: 'Alice', synced: [{ skuId: E5 }] },
+      { id: fixtures.id(), name: 'Bob', synced: [{ skuId: E5 }] },
+    ]);
+    const approved = await approvedRequest(t, [
+      { user: 'Alice', change: 'REMOVE', removeSkuIds: [E5] },
+      { user: 'Bob', change: 'REMOVE', removeSkuIds: [E5] },
+    ]);
+    await step(t.itAdmin, t, approved.id, 'run');
+    const engine = runEngine();
+    const claimed = await engine.claim();
+    expect(claimed).toHaveLength(1);
+    // While Alice is being changed, nobody can take Bob.
+    expect(await engine.claim()).toEqual([]);
+
+    // Its lease passes to another worker while its write is in flight: it saves nothing afterwards.
+    const [line] = claimed;
+    if (!line) throw new Error('Nothing claimed');
+    microsoft.onAssign = async () => {
+      await fixtures.admin.query(
+        'UPDATE license_change_lines SET claim_token = gen_random_uuid() WHERE id = $1',
+        [line.id],
+      );
+    };
+    try {
+      expect(await engine.process(line)).toBe('stale');
+    } finally {
+      microsoft.onAssign = null;
+    }
+    const { rows } = await fixtures.admin.query(
+      'SELECT run_status, run_step FROM license_change_lines WHERE id = $1',
+      [line.id],
+    );
+    // Still the other worker's, mid-write: it reads Microsoft back before deciding anything.
+    expect(rows[0]).toEqual({ run_status: 'RUNNING', run_step: 'WRITING' });
+  });
+
+  it('retries only while the approval lasts', async () => {
+    const t = await tenant([{ id: fixtures.id(), name: 'Erin', synced: [] }]);
+    const approved = await approvedRequest(t, [{ user: 'Erin', change: 'ASSIGN', addSkuId: E3 }]);
+    const skus = microsoft.tenants.get(t.tenantId)?.skus as {
+      skuId: string;
+      consumedUnits: number;
+    }[];
+    const e3 = skus.find((s) => s.skuId === E3);
+    if (e3) e3.consumedUnits = 10;
+    await step(t.itAdmin, t, approved.id, 'run');
+    await drain();
+    expect((await detail(t, approved.id)).status).toBe('FAILED');
+    await fixtures.admin.query(
+      `UPDATE license_change_requests
+       SET approved_at = now() - interval '15 days', approval_expires_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [approved.id],
+    );
+    expect((await step(t.itAdmin, t, approved.id, 'retry', 409)).error.code).toBe(
+      'APPROVAL_EXPIRED',
+    );
+  });
+
+  it('lets the worker role change only a line’s claim, nothing else', async () => {
+    await expect(
+      workers.query("UPDATE license_change_lines SET run_error = 'X' WHERE false"),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      workers.query("UPDATE license_change_requests SET status = 'COMPLETED' WHERE false"),
+    ).rejects.toThrow(/permission denied/);
+    await expect(workers.query('SELECT reason FROM license_change_requests')).rejects.toThrow(
+      /permission denied/,
+    );
   });
 });

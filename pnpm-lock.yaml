@@ -408,6 +408,9 @@ importers:
 
   packages/inventory:
     dependencies:
+      '@unyzo/auditing':
+        specifier: workspace:*
+        version: link:../auditing
       '@unyzo/database':
         specifier: workspace:*
         version: link:../../database

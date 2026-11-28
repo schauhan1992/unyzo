@@ -857,6 +857,9 @@ export class InventorySyncEngine {
       invalid_response: { code: 'INVALID_RESPONSE', connection: null },
       throttled: { code: 'THROTTLED', connection: null },
       unavailable: { code: 'UNAVAILABLE', connection: null },
+      // Only writes end this way, and a sync never writes.
+      rejected: { code: 'INVALID_RESPONSE', connection: null },
+      unknown: { code: 'INVALID_RESPONSE', connection: null },
     }[error.kind];
     return this.finish(run, {
       status: 'FAILED',
@@ -978,3 +981,10 @@ export class InventorySyncEngine {
     );
   }
 }
+export { changeShown, LicenseRunEngine } from './license-runs.js';
+export type {
+  ClaimedLine,
+  LicenseRunEngineOptions,
+  LineOutcome,
+  RunError,
+} from './license-runs.js';

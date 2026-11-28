@@ -8,7 +8,12 @@ import {
   DRY_RUN_FRESH_HOURS,
   MAX_CHANGE_LINES,
 } from '@unyzo/contracts';
-import type { CheckResult, LicenseChange, LicenseChangeStatus } from '@unyzo/database';
+import type {
+  CheckResult,
+  LicenseChange,
+  LicenseChangeStatus,
+  LineRunStatus,
+} from '@unyzo/database';
 import {
   ACTIONS_APP_PERMISSIONS,
   buildAdminConsentUrl,
@@ -99,9 +104,16 @@ interface RequestRow {
   closed_by_name: string | null;
   closed_at: Date | null;
   close_note: string | null;
+  run_by_user_id: string | null;
+  run_by_name: string | null;
+  run_started_at: Date | null;
+  finished_at: Date | null;
   ok: number;
   warning: number;
   refused: number;
+  run_pending: number;
+  run_done: number;
+  run_failed: number;
 }
 
 const REQUEST_SELECT = `SELECT r.id, r.connection_id, r.source, r.reason, ${EFFECTIVE_STATUS} AS status,
@@ -117,11 +129,19 @@ const REQUEST_SELECT = `SELECT r.id, r.connection_id, r.source, r.reason, ${EFFE
     (SELECT count(*) FILTER (WHERE l.check_result = 'WARNING') FROM license_change_lines l
       WHERE l.request_id = r.id)::int AS warning,
     (SELECT count(*) FILTER (WHERE l.check_result = 'REFUSED') FROM license_change_lines l
-      WHERE l.request_id = r.id)::int AS refused
+      WHERE l.request_id = r.id)::int AS refused,
+    r.run_by_user_id, xu.display_name AS run_by_name, r.run_started_at, r.finished_at,
+    (SELECT count(*) FILTER (WHERE l.run_status IN ('QUEUED', 'RUNNING'))
+      FROM license_change_lines l WHERE l.request_id = r.id)::int AS run_pending,
+    (SELECT count(*) FILTER (WHERE l.run_status = 'DONE')
+      FROM license_change_lines l WHERE l.request_id = r.id)::int AS run_done,
+    (SELECT count(*) FILTER (WHERE l.run_status = 'FAILED')
+      FROM license_change_lines l WHERE l.request_id = r.id)::int AS run_failed
   FROM license_change_requests r
   LEFT JOIN users ru ON ru.id = r.requested_by_user_id
   LEFT JOIN users au ON au.id = r.approved_by_user_id
   LEFT JOIN users cu ON cu.id = r.closed_by_user_id
+  LEFT JOIN users xu ON xu.id = r.run_by_user_id
   LEFT JOIN organizations vo ON vo.id = r.via_organization_id`;
 
 function personOf(id: string | null, name: string | null) {
@@ -150,6 +170,11 @@ function toSummary(row: RequestRow) {
     closedAt: row.closed_at,
     closeNote: row.close_note,
     counts: { ok: row.ok, warning: row.warning, refused: row.refused },
+    // The run (ADR-027): who started it, and each user's progress.
+    runBy: personOf(row.run_by_user_id, row.run_by_name),
+    runStartedAt: row.run_started_at,
+    finishedAt: row.finished_at,
+    progress: { pending: row.run_pending, done: row.run_done, failed: row.run_failed },
   };
 }
 
@@ -309,6 +334,9 @@ export class LicenseChangesService {
       rule_code: string | null;
       check_result: CheckResult;
       check_reasons: Reason[];
+      run_status: LineRunStatus;
+      run_error: string | null;
+      finished_at: Date | null;
     }>(
       `SELECT l.id, l.position, l.user_object_id, l.user_principal_name, l.display_name, l.change,
               COALESCE((
@@ -318,7 +346,8 @@ export class LicenseChangesService {
                 LEFT JOIN tenant_skus s ON s.sync_run_id = c.current_sync_run_id AND s.sku_id = x.sku
               ), '[]'::jsonb) AS remove,
               l.add_sku_id, a.sku_part_number AS add_part_number,
-              l.recommendation_id, rec.rule_code, l.check_result, l.check_reasons
+              l.recommendation_id, rec.rule_code, l.check_result, l.check_reasons,
+              l.run_status, l.run_error, l.finished_at
        FROM license_change_lines l
        JOIN license_change_requests r ON r.id = l.request_id
        JOIN provider_connections c ON c.id = r.connection_id
@@ -347,6 +376,9 @@ export class LicenseChangesService {
             : null,
         checkResult: l.check_result,
         checkReasons: l.check_reasons,
+        runStatus: l.run_status,
+        runError: l.run_error,
+        finishedAt: l.finished_at,
       })),
     };
   }
@@ -892,6 +924,177 @@ export class LicenseChangesService {
 
   private invalid(expected: string) {
     return new ApiError(409, 'INVALID_TRANSITION', `Only a request ${expected} can do that`);
+  }
+
+  // ---- Running (ADR-027, D39) ----
+
+  /**
+   * Starts an approved request: its passing lines are queued for the worker, which changes Microsoft
+   * one user at a time. Refused when the approval has expired or write access has gone.
+   */
+  async run(tenant: TrustedTenantContext, requestId: string, correlationId: string) {
+    await this.requireWritable(tenant, requestId, correlationId);
+    return this.transition(tenant, requestId, async (request, db, client) => {
+      if (request.status === 'EXPIRED') {
+        throw new ApiError(
+          409,
+          'APPROVAL_EXPIRED',
+          'The approval has expired: run the dry run again',
+        );
+      }
+      if (request.status !== 'APPROVED') throw this.invalid('approved');
+      await client.query(
+        `UPDATE license_change_requests
+         SET status = 'RUNNING', run_by_user_id = $2, run_started_at = now(), updated_at = now()
+         WHERE id = $1`,
+        [requestId, tenant.userId],
+      );
+      // Refused lines never run, and their users are free again.
+      await client.query(
+        `UPDATE license_change_lines
+         SET run_status = CASE WHEN check_result = 'REFUSED' THEN 'SKIPPED' ELSE 'QUEUED' END,
+             available_at = now(),
+             request_open = check_result <> 'REFUSED'
+         WHERE request_id = $1`,
+        [requestId],
+      );
+      await recordAllowed(db, tenant, {
+        action: 'license_change.run_started',
+        correlationId,
+        targetType: 'license_change_request',
+        targetId: requestId,
+        metadata: { users: request.ok + request.warning, skipped: request.refused },
+      });
+    });
+  }
+
+  /**
+   * Queues the failed lines again. Each starts by reading Microsoft, so a retry never writes over a
+   * change made since (AT-015). Needs the approval to be unexpired.
+   */
+  async retry(tenant: TrustedTenantContext, requestId: string, correlationId: string) {
+    await this.requireWritable(tenant, requestId, correlationId);
+    return this.transition(tenant, requestId, async (request, db, client) => {
+      if (!['PARTLY_DONE', 'FAILED'].includes(request.status) || request.closed_at) {
+        throw this.invalid('partly done or failed, and not closed');
+      }
+      if (!request.approval_expires_at || request.approval_expires_at <= new Date()) {
+        throw new ApiError(
+          409,
+          'APPROVAL_EXPIRED',
+          'The approval has expired: ask for the remaining changes again',
+        );
+      }
+      const queued = await client.query(
+        `UPDATE license_change_lines
+         SET run_status = 'QUEUED', run_step = 'CHECK', run_error = NULL, finished_at = NULL,
+             run_attempts = 0, available_at = now(), locked_until = NULL, claim_token = NULL
+         WHERE request_id = $1 AND run_status = 'FAILED'`,
+        [requestId],
+      );
+      await client.query(
+        `UPDATE license_change_requests SET status = 'RUNNING', finished_at = NULL, updated_at = now()
+         WHERE id = $1`,
+        [requestId],
+      );
+      await recordAllowed(db, tenant, {
+        action: 'license_change.retried',
+        correlationId,
+        targetType: 'license_change_request',
+        targetId: requestId,
+        metadata: { users: queued.rowCount ?? 0 },
+      });
+    });
+  }
+
+  /** Closes a request that finished with failures, freeing its users for new requests. */
+  async closeFinished(tenant: TrustedTenantContext, requestId: string, correlationId: string) {
+    return this.transition(tenant, requestId, async (request, db, client) => {
+      if (!['PARTLY_DONE', 'FAILED'].includes(request.status) || request.closed_at) {
+        throw this.invalid('partly done or failed, and not closed');
+      }
+      await client.query(
+        `UPDATE license_change_requests
+         SET closed_by_user_id = $2, closed_at = now(), updated_at = now() WHERE id = $1`,
+        [requestId, tenant.userId],
+      );
+      await client.query(
+        'UPDATE license_change_lines SET request_open = false WHERE request_id = $1',
+        [requestId],
+      );
+      await recordAllowed(db, tenant, {
+        action: 'license_change.closed',
+        correlationId,
+        targetType: 'license_change_request',
+        targetId: requestId,
+        metadata: { status: request.status },
+      });
+    });
+  }
+
+  /**
+   * Write access, checked again from a fresh actions-app token before anything runs. Found gone, the
+   * connection is marked so and the run refused.
+   */
+  private async requireWritable(
+    tenant: TrustedTenantContext,
+    requestId: string,
+    correlationId: string,
+  ) {
+    const { rows } = await withTenantTransaction(this.pool, tenant, (_db, client) =>
+      client.query<{ connection_id: string; tenant_id: string; write_access: string }>(
+        `SELECT r.connection_id, c.external_tenant_id AS tenant_id, c.write_access
+         FROM license_change_requests r JOIN provider_connections c ON c.id = r.connection_id
+         WHERE r.id = $1`,
+        [requestId],
+      ),
+    );
+    const found = rows[0];
+    if (!found) throw new ApiError(404, 'NOT_FOUND', 'License change request not found');
+    if (!this.actionsGraph) {
+      throw new ApiError(
+        503,
+        'WRITE_ACCESS_NOT_SET_UP',
+        'License changes aren’t set up on this server',
+      );
+    }
+    const notAllowed = () =>
+      new ApiError(
+        409,
+        'WRITE_ACCESS_NOT_ALLOWED',
+        'License changes aren’t allowed for this tenant',
+      );
+    if (found.write_access !== 'ALLOWED') throw notAllowed();
+    let granted: boolean;
+    try {
+      granted = (await this.actionsGraph.grantedPermissions(found.tenant_id)).includes(
+        WRITE_PERMISSION,
+      );
+    } catch (error) {
+      if (!(error instanceof MicrosoftError)) throw error;
+      if (error.kind !== 'not_consented') {
+        throw new ApiError(502, 'MICROSOFT_UNAVAILABLE', 'Microsoft 365 could not be reached');
+      }
+      granted = false;
+    }
+    if (granted) return;
+    await withTenantTransaction(this.pool, tenant, async (db, client) => {
+      const removed = await client.query(
+        `UPDATE provider_connections SET write_access = 'REMOVED', write_checked_at = now()
+         WHERE id = $1 AND write_access = 'ALLOWED'`,
+        [found.connection_id],
+      );
+      if (removed.rowCount) {
+        await recordAllowed(db, tenant, {
+          action: 'connection.write_access_removed',
+          correlationId,
+          targetType: 'connection',
+          targetId: found.connection_id,
+          metadata: { permission: WRITE_PERMISSION, foundBy: 'run' },
+        });
+      }
+    });
+    throw notAllowed();
   }
 
   // ---- Helpers ----

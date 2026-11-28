@@ -20,6 +20,7 @@ export const WORKER_SECRETS = [
   'DATABASE_URL',
   'DATABASE_WORKER_URL',
   'MICROSOFT_INVENTORY_CLIENT_SECRET',
+  'MICROSOFT_ACTIONS_CLIENT_SECRET',
 ] as const;
 
 /** Reads one secret by its Key Vault name. Undefined when the vault has no such secret. */

@@ -111,9 +111,9 @@ export async function requestForUser(form: FormData): Promise<void> {
   );
 }
 
-const STEPS = new Set(['dry-run', 'approve', 'reject', 'cancel']);
+const STEPS = new Set(['dry-run', 'approve', 'reject', 'cancel', 'run', 'retry', 'close']);
 
-/** One step on a request: check again, approve, reject with a note, or cancel. */
+/** One step on a request: check again, approve, reject with a note, cancel, run, retry or close. */
 export async function changeStep(form: FormData): Promise<void> {
   const requestId = id(form, 'requestId');
   const step = text(form, 'step');
