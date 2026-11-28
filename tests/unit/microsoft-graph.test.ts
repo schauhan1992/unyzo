@@ -1,5 +1,6 @@
 import {
   ACTIONS_APP_PERMISSIONS,
+  assignLicense,
   buildAdminConsentUrl,
   CAPABILITIES,
   GraphClient,
@@ -278,6 +279,105 @@ describe('what a dry run reads (ADR-026)', () => {
         kind: 'invalid_response',
       });
     }
+  });
+});
+
+describe('a write (ADR-027)', () => {
+  const USER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const E5 = '06ebc4ee-1bb5-47dd-8120-11324bc54e06';
+
+  /** A client whose Graph answers come from `answers`, in order, after a token. */
+  function scripted(answers: (() => Response | Promise<Response>)[]) {
+    const calls: { url: string; method: string; body: string | null }[] = [];
+    const client = new GraphClient(
+      async (url, init) => {
+        if (url.includes('/oauth2/')) return Response.json({ access_token: 't', expires_in: 3599 });
+        calls.push({
+          url,
+          method: init?.method ?? 'GET',
+          body: typeof init?.body === 'string' ? init.body : null,
+        });
+        const next = answers.shift();
+        if (!next) throw new Error('No answer scripted');
+        return next();
+      },
+      credentials,
+      { sleep: async () => undefined },
+    );
+    return { client, calls };
+  }
+
+  it('adds and removes in one call, with every service plan on', async () => {
+    const { client, calls } = scripted([() => Response.json({ id: USER })]);
+    await assignLicense(client, TENANT, USER, { add: E5, remove: [] });
+    expect(calls).toEqual([
+      {
+        url: `https://graph.microsoft.com/v1.0/users/${USER}/assignLicense`,
+        method: 'POST',
+        body: JSON.stringify({
+          addLicenses: [{ skuId: E5, disabledPlans: [] }],
+          removeLicenses: [],
+        }),
+      },
+    ]);
+    await expect(assignLicense(client, TENANT, 'x', { add: E5, remove: [] })).rejects.toThrow(
+      'Invalid user ID',
+    );
+    await expect(assignLicense(client, TENANT, USER, { add: null, remove: ['x'] })).rejects.toThrow(
+      'Invalid license ID',
+    );
+  });
+
+  it('tries again only when Microsoft certainly didn’t apply it', async () => {
+    // Throttled, then a refused token: neither was applied, so both are tried again.
+    const retried = scripted([
+      () => new Response('', { status: 429, headers: { 'retry-after': '1' } }),
+      () => new Response('', { status: 401 }),
+      () => Response.json({}),
+    ]);
+    await retried.client.post(TENANT, '/users/x/assignLicense', {});
+    expect(retried.calls).toHaveLength(3);
+
+    // A server error or no answer: maybe applied, so never repeated.
+    for (const answer of [
+      () => new Response('', { status: 503 }),
+      () => Promise.reject(new Error('timed out')),
+    ]) {
+      const once = scripted([answer, () => Response.json({})]);
+      await expect(once.client.post(TENANT, '/users/x/assignLicense', {})).rejects.toMatchObject({
+        kind: 'unknown',
+      });
+      expect(once.calls).toHaveLength(1);
+    }
+  });
+
+  it('keeps Microsoft’s error code from a refusal, and nothing else', async () => {
+    for (const [body, code] of [
+      [{ error: { code: 'NoLicensesAvailable', message: 'tenant detail' } }, 'NoLicensesAvailable'],
+      [{ error: { code: 'has spaces <script>' } }, 'Unrecognized'],
+      [null, 'Unrecognized'],
+    ] as const) {
+      const { client } = scripted([() => Response.json(body, { status: 400 })]);
+      await expect(client.post(TENANT, '/users/x/assignLicense', {})).rejects.toMatchObject({
+        kind: 'rejected',
+        code,
+      });
+    }
+    const forbidden = scripted([
+      () => new Response('', { status: 403 }),
+      () => new Response('', { status: 403 }),
+    ]);
+    await expect(forbidden.client.post(TENANT, '/x', {})).rejects.toMatchObject({
+      kind: 'forbidden',
+    });
+    const throttled = scripted(
+      Array.from({ length: 4 }, () => () => new Response('', { status: 429 })),
+    );
+    await expect(throttled.client.post(TENANT, '/x', {})).rejects.toMatchObject({
+      kind: 'throttled',
+    });
+    await expect(throttled.client.post('nope', '/x', {})).rejects.toThrow('Invalid tenant ID');
+    await expect(throttled.client.post(TENANT, 'x', {})).rejects.toThrow('must start with /');
   });
 });
 

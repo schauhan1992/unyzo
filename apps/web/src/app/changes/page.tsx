@@ -13,7 +13,13 @@ const GROUPS: { title: string; statuses: LicenseChangeSummary['status'][]; empty
     empty: 'Nothing is waiting.',
   },
   { title: 'Approved', statuses: ['APPROVED'], empty: 'Nothing is approved and waiting to run.' },
-  { title: 'Closed', statuses: ['REJECTED', 'CANCELLED'], empty: 'Nothing closed yet.' },
+  { title: 'Running', statuses: ['RUNNING'], empty: 'Nothing is running.' },
+  {
+    title: 'Finished',
+    statuses: ['COMPLETED', 'PARTLY_DONE', 'FAILED'],
+    empty: 'Nothing has run yet.',
+  },
+  { title: 'Closed without running', statuses: ['REJECTED', 'CANCELLED'], empty: 'None.' },
 ];
 
 function users(r: LicenseChangeSummary): number {
@@ -21,8 +27,8 @@ function users(r: LicenseChangeSummary): number {
 }
 
 /**
- * License change requests (ADR-026): dry-run and approved here. Nothing has changed Microsoft 365:
- * approved requests run in a later release.
+ * License change requests (ADR-026): dry-run, approved, then run by a person (ADR-027). Only a run
+ * changes Microsoft 365.
  */
 export default async function ChangesPage() {
   const session = await loadSession();
@@ -46,8 +52,8 @@ export default async function ChangesPage() {
       <h1>Changes</h1>
       <p className="subtitle">
         License changes asked for in Unyzo. Each is checked against Microsoft 365 in a dry run and
-        approved by someone other than the person who asked. Nothing here has changed Microsoft 365
-        yet.
+        approved by someone other than the person who asked. Microsoft 365 changes only when someone
+        who can run changes starts an approved request, and each change is checked afterwards.
       </p>
       <p>
         Start one from approved recommendations on <Link href="/optimize">Optimize</Link>, or for a
@@ -106,6 +112,13 @@ export default async function ChangesPage() {
                             </span>
                             {r.status === 'APPROVED' && r.approvalExpiresAt ? (
                               <div className="muted">until {formatDay(r.approvalExpiresAt)}</div>
+                            ) : null}
+                            {r.runStartedAt ? (
+                              <div className="muted">
+                                {r.progress.done} done
+                                {r.progress.failed > 0 ? `, ${r.progress.failed} failed` : ''}
+                                {r.progress.pending > 0 ? `, ${r.progress.pending} to go` : ''}
+                              </div>
                             ) : null}
                           </td>
                         </tr>

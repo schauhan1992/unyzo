@@ -24,11 +24,14 @@ const {
   approveLicenseChange,
   rejectLicenseChange,
   cancelLicenseChange,
+  runLicenseChange,
+  retryLicenseChange,
+  closeLicenseChange,
 } = routes;
 
 const requestIdPipe = new ZodPipe(getLicenseChange.params.requestId);
 
-/** License change requests and write access (ADR-026). Nothing here writes to Microsoft 365. */
+/** License change requests and write access (ADR-026), and running them (ADR-027). */
 @Controller()
 export class LicenseChangesController {
   constructor(@Inject(LicenseChangesService) private readonly changes: LicenseChangesService) {}
@@ -113,5 +116,32 @@ export class LicenseChangesController {
     @CorrelationId() correlationId: string,
   ) {
     return this.changes.cancel(tenant, permissions, requestId, correlationId);
+  }
+
+  @Contract(runLicenseChange)
+  run(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('requestId', requestIdPipe) requestId: string,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.changes.run(tenant, requestId, correlationId);
+  }
+
+  @Contract(retryLicenseChange)
+  retry(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('requestId', requestIdPipe) requestId: string,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.changes.retry(tenant, requestId, correlationId);
+  }
+
+  @Contract(closeLicenseChange)
+  close(
+    @CurrentTenant() tenant: TrustedTenantContext,
+    @Param('requestId', requestIdPipe) requestId: string,
+    @CorrelationId() correlationId: string,
+  ) {
+    return this.changes.closeFinished(tenant, requestId, correlationId);
   }
 }

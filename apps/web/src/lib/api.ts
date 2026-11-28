@@ -569,9 +569,18 @@ export interface PortfolioRenewal {
 }
 
 export type LicenseChangeStatus =
-  'AWAITING_APPROVAL' | 'REFUSED' | 'APPROVED' | 'EXPIRED' | 'REJECTED' | 'CANCELLED';
+  | 'AWAITING_APPROVAL'
+  | 'REFUSED'
+  | 'APPROVED'
+  | 'EXPIRED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'RUNNING'
+  | 'COMPLETED'
+  | 'PARTLY_DONE'
+  | 'FAILED';
 
-/** A license change request (ADR-026). Nothing in it has changed Microsoft 365. */
+/** A license change request (ADR-026), and its run (ADR-027). */
 export interface LicenseChangeSummary {
   id: string;
   connectionId: string;
@@ -590,6 +599,11 @@ export interface LicenseChangeSummary {
   closedAt: string | null;
   closeNote: string | null;
   counts: { ok: number; warning: number; refused: number };
+  /** The run (ADR-027). */
+  runBy: { id: string; displayName: string } | null;
+  runStartedAt: string | null;
+  finishedAt: string | null;
+  progress: { pending: number; done: number; failed: number };
 }
 
 export interface LicenseChangeLine {
@@ -602,6 +616,10 @@ export interface LicenseChangeLine {
   recommendation: { id: string; ruleCode: string } | null;
   checkResult: 'OK' | 'WARNING' | 'REFUSED';
   checkReasons: string[];
+  runStatus: 'NOT_RUN' | 'SKIPPED' | 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
+  /** Unyzo's reason, or Microsoft's error code when it refused the write. */
+  runError: string | null;
+  finishedAt: string | null;
 }
 
 export interface LicenseChange extends LicenseChangeSummary {

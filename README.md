@@ -143,7 +143,8 @@ The following are not built yet:
   and grant named staff read and propose permissions for up to a year, revocable at once. The
   portfolio (ADR-025) shows each partner staff member the customers that granted them access, with
   renewals across them and CSV exports. Billing is not built yet.
-- **License changes (Phase 3 slice 4, ADR-026):** customers allow changes through a separate actions
-  app; requests from approved recommendations or by hand are dry-run against Microsoft and approved by
-  someone else, for 14 days. Tested against a fake Microsoft only, and **nothing is written to
-  Microsoft yet**: running approved requests is slice 5.
+- **License changes (Phase 3 slices 4 and 5, ADR-026 and ADR-027):** customers allow changes through
+  a separate actions app; requests from approved recommendations or by hand are dry-run against
+  Microsoft and approved by someone else, for 14 days. An IT admin runs an approved request: the
+  worker changes each user once, reads it back, and never repeats a write blindly. **Tested against a
+  fake Microsoft only**: the live check on a tenant that allows changes is slice 7.

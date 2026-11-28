@@ -9,6 +9,10 @@ export const CHANGE_STATUS: Record<LicenseChangeStatus, string> = {
   EXPIRED: 'Approval expired',
   REJECTED: 'Rejected',
   CANCELLED: 'Cancelled',
+  RUNNING: 'Running in Microsoft 365',
+  COMPLETED: 'Completed',
+  PARTLY_DONE: 'Partly done',
+  FAILED: 'Failed',
 };
 
 export const CHANGE_TONE: Record<
@@ -21,6 +25,36 @@ export const CHANGE_TONE: Record<
   EXPIRED: 'warning',
   REJECTED: undefined,
   CANCELLED: undefined,
+  RUNNING: 'accent',
+  COMPLETED: 'success',
+  PARTLY_DONE: 'warning',
+  FAILED: 'warning',
+};
+
+/** Each user's progress in a run (ADR-027). */
+export const RUN_STATUS: Record<LicenseChangeLine['runStatus'], string> = {
+  NOT_RUN: '',
+  SKIPPED: 'Skipped: refused by the dry run',
+  QUEUED: 'Waiting',
+  RUNNING: 'Changing now',
+  DONE: 'Done, shown in Microsoft 365',
+  FAILED: 'Failed',
+};
+
+/** Why a user's change failed. Anything else is Microsoft's own error code, shown as it is. */
+export const RUN_ERROR_TEXT: Record<string, string> = {
+  CHANGED_SINCE_APPROVAL:
+    'The user’s licenses changed in Microsoft after approval, so nothing was written. Ask again.',
+  UNEXPECTED_STATE:
+    'Microsoft shows neither the old nor the new licenses after a write. Check the user in Microsoft.',
+  USER_NOT_FOUND: 'The user no longer exists in Microsoft 365.',
+  NOT_SHOWN_IN_MICROSOFT:
+    'Microsoft accepted the change but doesn’t show it. Retry to check again.',
+  WRITE_ACCESS_NOT_ALLOWED: 'License changes are no longer allowed for this tenant.',
+  CONNECTION_INACTIVE: 'The connection isn’t active.',
+  COULD_NOT_CHECK: 'Microsoft 365 couldn’t be read. Retry shortly.',
+  OUTCOME_UNKNOWN: 'Microsoft didn’t confirm whether the change was made. Retry to check.',
+  THROTTLED: 'Microsoft asked Unyzo to slow down. Retry shortly.',
 };
 
 export const CHECK_REASON_TEXT: Record<string, string> = {
@@ -71,4 +105,9 @@ export const CHANGE_ERRORS: Record<string, string> = {
   INVALID_CHANGE: 'That change can’t be made: check the user and licenses.',
   CONNECTION_NOT_READY: 'The connection must be active and synced first.',
   NOTHING_SELECTED: 'Tick at least one approved recommendation.',
+  APPROVAL_EXPIRED: 'The approval has expired. Run the dry run again for a new approval.',
+  WRITE_ACCESS_NOT_ALLOWED:
+    'License changes aren’t allowed for this tenant any more. See Connections.',
+  WRITE_ACCESS_NOT_SET_UP: 'License changes aren’t set up on this server.',
+  MICROSOFT_UNAVAILABLE: 'Microsoft 365 couldn’t be reached. Try again shortly.',
 };

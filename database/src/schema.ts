@@ -507,8 +507,14 @@ export const LICENSE_CHANGE_STATUSES = [
   'EXPIRED',
   'REJECTED',
   'CANCELLED',
+  // Slice 5 (ADR-027): a person started the run.
+  'RUNNING',
+  'COMPLETED',
+  'PARTLY_DONE',
+  'FAILED',
 ] as const;
 export type LicenseChangeStatus = (typeof LICENSE_CHANGE_STATUSES)[number];
+export type LineRunStatus = 'NOT_RUN' | 'SKIPPED' | 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
 export type LicenseChange = 'REMOVE' | 'ASSIGN' | 'SWAP';
 export type CheckResult = 'OK' | 'WARNING' | 'REFUSED';
 
@@ -532,6 +538,9 @@ export const licenseChangeRequests = pgTable('license_change_requests', {
   closedAt: timestamptz('closed_at'),
   closeNote: text('close_note'),
   updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+  runByUserId: uuid('run_by_user_id'),
+  runStartedAt: timestamptz('run_started_at'),
+  finishedAt: timestamptz('finished_at'),
 });
 
 export const licenseChangeLines = pgTable('license_change_lines', {
@@ -556,4 +565,13 @@ export const licenseChangeLines = pgTable('license_change_lines', {
     .default(sql`'{}'`),
   observed: jsonb('observed'),
   requestOpen: boolean('request_open').notNull().default(true),
+  // Running it (ADR-027).
+  runStatus: text('run_status').notNull().default('NOT_RUN').$type<LineRunStatus>(),
+  runStep: text('run_step').notNull().default('CHECK').$type<'CHECK' | 'WRITING'>(),
+  runError: text('run_error'),
+  runAttempts: integer('run_attempts').notNull().default(0),
+  availableAt: timestamptz('available_at'),
+  lockedUntil: timestamptz('locked_until'),
+  claimToken: uuid('claim_token'),
+  finishedAt: timestamptz('finished_at'),
 });

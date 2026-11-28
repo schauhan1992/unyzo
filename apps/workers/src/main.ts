@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { InventorySyncEngine, purgeInactiveInventory } from '@unyzo/inventory';
+import { InventorySyncEngine, LicenseRunEngine, purgeInactiveInventory } from '@unyzo/inventory';
 import { GraphClient } from '@unyzo/microsoft-graph';
 import { OutboxDispatcher } from '@unyzo/outbox';
 import { resolveSecrets, WORKER_SECRETS } from '@unyzo/secrets';
@@ -45,6 +45,23 @@ const sync =
       })
     : null;
 
+// Running approved license changes needs both apps: the inventory app reads, the separate actions
+// app writes (D22, ADR-027). Without the actions app, started runs wait in the queue.
+const actionsId = env['MICROSOFT_ACTIONS_CLIENT_ID'];
+const actionsSecret = env['MICROSOFT_ACTIONS_CLIENT_SECRET'];
+const licenseRuns =
+  clientId && clientSecret && actionsId && actionsSecret
+    ? new LicenseRunEngine({
+        workerPool,
+        appPool,
+        graph: new GraphClient((url, init) => fetch(url, init), { clientId, clientSecret }),
+        actionsGraph: new GraphClient((url, init) => fetch(url, init), {
+          clientId: actionsId,
+          clientSecret: actionsSecret,
+        }),
+      })
+    : null;
+
 const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
@@ -56,6 +73,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 log('info', 'Worker started', {
   handlers: Object.keys(handlers),
   inventorySync: sync ? 'enabled' : 'disabled: inventory app not configured',
+  licenseChanges: licenseRuns ? 'enabled' : 'disabled: inventory or actions app not configured',
 });
 let lastHousekeeping = 0;
 let lastSchedule = 0;
@@ -80,8 +98,10 @@ while (!stop.signal.aborted) {
     if (outbox.claimed > 0) log('info', 'Processed outbox batch', outbox);
     const syncs = sync ? await sync.runOnce() : { claimed: 0, outcomes: [] };
     if (syncs.claimed > 0) log('info', 'Processed sync runs', syncs);
+    const changes = licenseRuns ? await licenseRuns.runOnce() : { claimed: 0, outcomes: [] };
+    if (changes.claimed > 0) log('info', 'Processed license changes', changes);
 
-    if (outbox.claimed === 0 && syncs.claimed === 0) {
+    if (outbox.claimed === 0 && syncs.claimed === 0 && changes.claimed === 0) {
       await sleep(IDLE_POLL_MS, undefined, { signal: stop.signal });
     }
   } catch (error) {

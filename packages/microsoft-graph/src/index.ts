@@ -86,6 +86,9 @@ export interface AppCredentials {
  * - `unavailable`: Microsoft failed or could not be reached.
  * - `misconfigured`: Unyzo's own app credential was rejected.
  * - `invalid_response`: Microsoft answered with something unexpected.
+ * - `rejected`: a write Microsoft refused, so it wasn't applied. `code` is Microsoft's error code.
+ * - `unknown`: a write whose outcome isn't known (no answer, a timeout or a server error). It may or
+ *   may not have been applied: read before doing anything else (AT-015).
  */
 export type MicrosoftErrorKind =
   | 'not_consented'
@@ -93,10 +96,18 @@ export type MicrosoftErrorKind =
   | 'throttled'
   | 'unavailable'
   | 'misconfigured'
-  | 'invalid_response';
+  | 'invalid_response'
+  | 'rejected'
+  | 'unknown';
+
+/** Microsoft's error codes are identifiers. Anything else is replaced, as it could carry details. */
+const ERROR_CODE = /^[A-Za-z_]{1,80}$/;
 
 export class MicrosoftError extends Error {
-  constructor(readonly kind: MicrosoftErrorKind) {
+  constructor(
+    readonly kind: MicrosoftErrorKind,
+    readonly code: string | null = null,
+  ) {
     super(`Microsoft request failed: ${kind}`);
   }
 }
@@ -263,6 +274,60 @@ export class GraphClient {
     const response = await this.authorized(tenantId, path, 'follow', true);
     if (response.status === 404) return null;
     return readJson<T>(response);
+  }
+
+  /**
+   * A write: one POST, never repeated unless Microsoft certainly didn't apply it (ADR-027).
+   * - Throttled (429) or a token refused before the call ran: tried again within limits.
+   * - Refused (other 4xx): `rejected`, with Microsoft's error code.
+   * - No answer, a timeout or a 5xx: `unknown`. It may have been applied, so it's never repeated here:
+   *   the caller reads Microsoft first (AT-015).
+   */
+  async post<T>(tenantId: string, path: string, body: unknown): Promise<T> {
+    if (!isTenantId(tenantId)) throw new Error('Invalid tenant ID');
+    if (!path.startsWith('/')) throw new Error('Graph paths must start with /');
+    let refreshedToken = false;
+    for (let attempt = 1; ; attempt += 1) {
+      const token = await this.token(tenantId);
+      let response: Response;
+      try {
+        response = await this.fetchFn(`${GRAPH_BASE}${path}`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: 'application/json',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+      } catch {
+        throw new MicrosoftError('unknown');
+      }
+      if (response.ok) return readJson<T>(response);
+      if ((response.status === 401 || response.status === 403) && !refreshedToken) {
+        this.tokens.delete(tenantId);
+        refreshedToken = true;
+        continue;
+      }
+      if (response.status === 401) throw new MicrosoftError('not_consented');
+      if (response.status === 403) throw new MicrosoftError('forbidden');
+      if (response.status === 429) {
+        if (attempt >= this.maxAttempts) throw new MicrosoftError('throttled');
+        const suggested = parseRetryAfter(response.headers.get('retry-after'), this.now());
+        await this.sleep(Math.min(suggested ?? 1_000 * 2 ** (attempt - 1), this.maxWaitMs));
+        continue;
+      }
+      if (response.status >= 500) throw new MicrosoftError('unknown');
+      const error = (await response.json().catch(() => null)) as {
+        error?: { code?: unknown };
+      } | null;
+      const code = error?.error?.code;
+      throw new MicrosoftError(
+        'rejected',
+        typeof code === 'string' && ERROR_CODE.test(code) ? code : 'Unrecognized',
+      );
+    }
   }
 
   /**
@@ -512,4 +577,24 @@ export async function readLiveSeats(
     seats.set(skuId, { enabled, consumed: item.consumedUnits });
   }
   return seats;
+}
+
+/**
+ * Microsoft's one call for a user's license change (ADR-027): adding and removing together, so a swap
+ * can't half-apply. With the actions app only. An added license gets all its service plans.
+ */
+export async function assignLicense(
+  client: GraphClient,
+  tenantId: string,
+  userId: string,
+  change: { add: string | null; remove: readonly string[] },
+): Promise<void> {
+  if (!ID.test(userId)) throw new Error('Invalid user ID');
+  for (const sku of [...change.remove, ...(change.add ? [change.add] : [])]) {
+    if (!ID.test(sku)) throw new Error('Invalid license ID');
+  }
+  await client.post(tenantId, `/users/${userId}/assignLicense`, {
+    addLicenses: change.add ? [{ skuId: change.add, disabledPlans: [] }] : [],
+    removeLicenses: [...change.remove],
+  });
 }
