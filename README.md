@@ -142,4 +142,8 @@ The following are not built yet:
 - **Partner access (Phase 3 slices 2 and 3, ADR-024 and ADR-025):** customers invite partners with a code, approve them,
   and grant named staff read and propose permissions for up to a year, revocable at once. The
   portfolio (ADR-025) shows each partner staff member the customers that granted them access, with
-  renewals across them and CSV exports. License actions and billing are not built yet.
+  renewals across them and CSV exports. Billing is not built yet.
+- **License changes (Phase 3 slice 4, ADR-026):** customers allow changes through a separate actions
+  app; requests from approved recommendations or by hand are dry-run against Microsoft and approved by
+  someone else, for 14 days. Tested against a fake Microsoft only, and **nothing is written to
+  Microsoft yet**: running approved requests is slice 5.

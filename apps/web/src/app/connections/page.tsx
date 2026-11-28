@@ -7,6 +7,7 @@ import {
   requestSync,
   startMicrosoftConnection,
 } from '@/lib/connection-actions';
+import { startWriteAccess } from '@/lib/license-change-actions';
 import { SYNC_ERRORS } from '@/lib/sync-errors';
 import {
   apiRequest,
@@ -57,7 +58,68 @@ const ERRORS: Record<string, { title: string; body: string }> = {
     title: 'Microsoft 365 couldn’t be reached',
     body: 'Nothing was connected. Try again shortly.',
   },
+  'write-declined': {
+    title: 'License changes weren’t allowed',
+    body: 'The approval was cancelled or declined. Unyzo still can’t change anything in your tenant.',
+  },
+  WRITE_ACCESS_NOT_SET_UP: {
+    title: 'License changes aren’t set up on this server',
+    body: 'An administrator needs to configure Unyzo’s separate actions app.',
+  },
+  CONNECTION_INACTIVE: {
+    title: 'This connection isn’t active',
+    body: 'Reconnect it before allowing license changes.',
+  },
 };
+
+/** What allowing license changes means, said before anyone approves it (PRD 6.1, D22). */
+function WriteAccessPanel({
+  connections,
+  canAllow,
+}: {
+  connections: Connection[];
+  canAllow: boolean;
+}) {
+  const live = connections.filter((c) => c.status === 'ACTIVE' || c.status === 'DEGRADED');
+  if (live.length === 0) return null;
+  return (
+    <section className="panel">
+      <h2>License changes</h2>
+      <p>
+        To let Unyzo assign and remove licenses, a Microsoft 365 administrator approves a separate
+        Unyzo app with one permission, <span className="mono">LicenseAssignment.ReadWrite.All</span>
+        . It can assign and remove users’ licenses, and nothing else. Even then, Unyzo changes a
+        license only after a dry run and an approval by someone other than the person who asked, and
+        records every step in the audit log.
+      </p>
+      <ul className="plain-list">
+        {live.map((connection) => (
+          <li key={connection.id}>
+            <span className="mono">{connection.tenantId}</span>:{' '}
+            {connection.writeAccess === 'ALLOWED' ? (
+              <>
+                allowed
+                {connection.writeAllowedAt ? ` on ${formatDate(connection.writeAllowedAt)}` : ''}.
+                To remove it, delete the Unyzo actions application in the Microsoft Entra admin
+                center.
+              </>
+            ) : connection.writeAccess === 'REMOVED' ? (
+              'removed in Microsoft. Changes are unavailable until it’s allowed again.'
+            ) : (
+              'not allowed. Unyzo can’t change anything in this tenant.'
+            )}
+            {canAllow && connection.writeAccess !== 'ALLOWED' ? (
+              <form action={startWriteAccess}>
+                <input type="hidden" name="connectionId" value={connection.id} />
+                <button type="submit">Allow license changes</button>
+              </form>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 const ACTIVITY_PROBLEMS: Record<Exclude<ActivityStatus, 'AVAILABLE'>, string> = {
   PERMISSION_MISSING: 'User activity needs Reports.Read.All: update permissions to add it.',
@@ -120,9 +182,15 @@ export default async function ConnectionsPage({
     <AppShell me={me} organizationId={organizationId}>
       <h1>Connections</h1>
       <p className="subtitle">
-        Unyzo reads licenses and users from Microsoft 365. It has read-only access and can’t change
-        anything in your tenant.
+        Unyzo reads licenses and users from Microsoft 365, with read-only access. It can change
+        licenses only where you allow it below, and only changes someone approved.
       </p>
+      {result === 'write-allowed' ? (
+        <Notice title="License changes are allowed" tone="success">
+          Microsoft confirmed the permission, and Unyzo checked it without changing anything.
+          Changes still need a dry run and someone else’s approval.
+        </Notice>
+      ) : null}
       {result === 'connected' ? (
         <Notice title="Microsoft 365 is connected" tone="success">
           Access was verified, and the first sync has started. Licenses usually appear within a
@@ -266,6 +334,10 @@ export default async function ConnectionsPage({
           </div>
         </section>
       )}
+
+      {connections.kind === 'ok' ? (
+        <WriteAccessPanel connections={connections.data.data} canAllow={canSync} />
+      ) : null}
 
       {/* With an existing connection, each row offers Reconnect instead. */}
       {canConnect && list.length === 0 ? (

@@ -2,8 +2,8 @@
 
 - **Status:** Approved by the owner on 2026-11-28, as written, with decisions D21 to D26 as recommended
   (section 6). D25 also settles Migration Studio's M3. Slice 1 (secrets and the permission list,
-  ADR-023), slice 2 (partners and grants, ADR-024) and slice 3 (the portfolio, ADR-025) are built; the
-  rest are not.
+  ADR-023), slice 2 (partners and grants, ADR-024), slice 3 (the portfolio, ADR-025) and slice 4
+  (write consent, change requests and approvals, ADR-026) are built; the rest are not.
 - **Order changed:** on 2026-11-28 the owner chose the Master Product Plan's order after the
   portfolio slice (section 8).
 - **Date:** 2026-11-28
@@ -262,3 +262,120 @@ and the two downloads. Selecting a customer opens it through the grant, as the s
 | D32 | What does it show per customer?           | **Connection health, licenses, the latest assessment and renewals,** each only where granted |
 | D33 | Are portfolio exports audited, and where? | **Yes, in each customer's own audit log,** like the existing exports                         |
 | D34 | How many customers per person?            | **Up to 200,** loaded together. Paging comes later if a partner outgrows it                  |
+
+## 10. Slice 4 design: write consent, change requests, dry runs and approvals
+
+UNY-036 (write consent) and UNY-037 (action requests, dry runs and approvals). **Nothing is written to
+Microsoft 365 in this slice:** an approved request waits for slice 5, which runs it. Decisions D35 to
+D38 were confirmed by the owner on 2026-11-28, and the owner approved this section the same day.
+
+Built as designed below, with three details settled while building (ADR-026 has the rest): Remove can
+take several licenses, so OPT-002 and OPT-003 remove all of a user's direct licenses in one call; the
+web asks for changes by hand one user at a time, from the Users page, while the API takes up to 50; and
+an expired request stays open, as described under Approval.
+
+### Write access, consented separately (D22)
+
+- **A second Microsoft app** (the "actions" app) asks for one permission,
+  `LicenseAssignment.ReadWrite.All` (`CAPABILITIES.licenseWrite`). Customers that only want reports
+  never grant it.
+- **Allowing changes:** on the Connections page, someone with `connection.authorize` (the owner or IT
+  admin, never partner staff) sees exactly what the permission allows and chooses **Allow license
+  changes**. Microsoft's admin consent follows, with a state tied to the person and organization, as
+  for the read-only connection, and only for the tenant already connected.
+- **Checked without changing anything:** Unyzo asks Microsoft for an actions-app token for that tenant
+  and reads the permissions in it. The permission must be there; no license is touched to find out.
+  The connection records who allowed it and when, and the check repeats before every dry run.
+- **Removing it** is the customer's, in Microsoft (Enterprise applications). Unyzo notices at the next
+  check and shows changes as unavailable, saying why.
+- **Credentials:** `MICROSOFT_ACTIONS_CLIENT_ID` and `MICROSOFT_ACTIONS_CLIENT_SECRET` (Key Vault when
+  deployed, ADR-023). Without them, the page says write access isn't set up, and nothing else changes.
+
+### A change request
+
+One request covers one connection and up to **50 users** (D38), each with **one change** (D24):
+
+| Change | Microsoft call (slice 5)                     | What it does                                            |
+| ------ | -------------------------------------------- | ------------------------------------------------------- |
+| Remove | `assignLicense` with `removeLicenses`        | Removes **direct** copies of one or more licenses       |
+| Assign | `assignLicense` with `addLicenses`           | Gives the user a license, with all its service plans on |
+| Swap   | Both in **one** call, so it can't half-apply | Replaces one license with another, such as E5 with E3   |
+
+It records who asked, through which grant if any, a reason, and where it came from (D36):
+
+- **From recommendations:** select approved recommendations (ADR-020) on Optimize and choose
+  **Request change**. OPT-002 and OPT-003 become a removal, OPT-004 a removal of the direct copy, and
+  OPT-005 and OPT-009 a swap to the smaller plan in the downgrade catalog. Each line keeps its
+  recommendation, which slice 5 marks applied once Microsoft shows the change.
+- **By hand:** pick users from the inventory, then remove, assign or swap.
+
+A user can be in only **one open request at a time**, so two requests can't change the same user in
+different ways.
+
+### The dry run
+
+Runs when the request is created, and again whenever someone asks. For each user it reads Microsoft's
+current state (`GET /users/{id}` with `assignedLicenses`, `licenseAssignmentStates` and
+`usageLocation`, through the read-only app) and compares it with the last sync. Each line gets **OK**,
+**Warning** or **Refused**, with its reasons shown:
+
+| Check                                                             | Result                                                                         |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| The user no longer exists, or already has what's requested        | Refused                                                                        |
+| Removing a license the user holds **only from a group** (AT-009)  | Refused: change the group in Microsoft instead                                 |
+| Removing a direct copy the user also holds from a group (OPT-004) | Warning: the user stays licensed, and no seat is freed                         |
+| Assigning with no free seat, counting the request's other lines   | Refused                                                                        |
+| Assigning to a user with no usage location (Microsoft needs one)  | Refused: set it in Microsoft first                                             |
+| Removing from a disabled account (OPT-003)                        | Warning: the mailbox can be lost after removal, and Unyzo can't see legal hold |
+| Microsoft's state differs from the last sync                      | Warning, showing what changed                                                  |
+| Write access isn't allowed, or no longer is                       | The whole request is refused                                                   |
+
+The dry run stores what it saw for each user. Slice 5 reads Microsoft again just before writing and
+refuses any line whose state differs (AT-013).
+
+### Approval (D23, D35, D37)
+
+- **Who:** someone with `license.action.approve`, which is never grantable, so only the customer's own
+  staff approve (D35), and never the person who asked (D23).
+- **What they approve:** the lines that passed. Refused lines are shown and left out. Approving needs a
+  dry run from the last 24 hours, so the approver sees current evidence; otherwise they run it again.
+- **Rejecting** needs a note. The requester, or anyone who can approve, can cancel before it runs.
+- **An approval lasts 14 days** (D37). Then it expires, and the request needs a new dry run and
+  approval. Expiry follows from the date, not from anyone's action.
+
+| Status            | Meaning                                                                   |
+| ----------------- | ------------------------------------------------------------------------- |
+| Awaiting approval | Dry run done, and at least one line passed                                |
+| Refused           | Every line was refused, so there's nothing to approve                     |
+| Approved          | Waiting to be run (slice 5), until the approval expires                   |
+| Expired           | The approval lapsed. Still open: run the dry run again for a new approval |
+| Rejected          | An approver said no, with a note                                          |
+| Cancelled         | Withdrawn before it ran                                                   |
+
+### Audit
+
+Every step goes in the customer's audit log, through the grant where there is one: write access allowed
+or found removed, request created, dry run, approved, rejected and cancelled. Expiry isn't an action,
+so it isn't recorded as one.
+
+### Screens
+
+- **Connections:** write access status, **Allow license changes**, and why changes are unavailable.
+- **Changes** (a new page): requests awaiting approval, approved, and closed.
+- **A request:** each user, the change, its check result and reasons, then Approve, Reject, Run the dry
+  run again, or Cancel.
+- **Optimize:** **Request change** on approved recommendations. **Users:** start a request by hand.
+
+### Not in this slice
+
+Any write to Microsoft, reading the result back, and marking recommendations applied (slice 5). Email
+notifications. Groups (D24).
+
+### Decisions for the owner
+
+| #   | Decision                        | Confirmed by the owner on 2026-11-28                                             |
+| --- | ------------------------------- | -------------------------------------------------------------------------------- |
+| D35 | What may partner staff do?      | **Propose only.** Only the customer's own staff approve                          |
+| D36 | Where does a request start?     | **Both:** from approved recommendations (OPT-002, 003, 004, 005, 009) or by hand |
+| D37 | How long does an approval last? | **14 days,** then it expires and needs a new dry run and approval                |
+| D38 | How big can a request be?       | **Up to 50 users,** one change each                                              |

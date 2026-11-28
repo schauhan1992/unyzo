@@ -232,7 +232,14 @@ export const providerConnections = pgTable('provider_connections', {
   lastSyncError: text('last_sync_error'),
   // Set by a trigger when the status becomes DISCONNECTED or REVOKED, cleared when live again.
   inactiveSince: timestamptz('inactive_since'),
+  // Write access through the separate actions app (ADR-026, D22).
+  writeAccess: text('write_access').notNull().default('NONE').$type<WriteAccess>(),
+  writeAllowedByUserId: uuid('write_allowed_by_user_id'),
+  writeAllowedAt: timestamptz('write_allowed_at'),
+  writeCheckedAt: timestamptz('write_checked_at'),
 });
+
+export type WriteAccess = 'NONE' | 'ALLOWED' | 'REMOVED';
 
 export const SYNC_RUN_STATUSES = ['QUEUED', 'RUNNING', 'COMPLETE', 'FAILED', 'CANCELLED'] as const;
 export type SyncRunStatus = (typeof SYNC_RUN_STATUSES)[number];
@@ -491,4 +498,62 @@ export const platformOptimizationSettings = pgTable('platform_optimization_setti
   version: integer('version').notNull().default(1),
   updatedByUserId: uuid('updated_by_user_id'),
   updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const LICENSE_CHANGE_STATUSES = [
+  'AWAITING_APPROVAL',
+  'REFUSED',
+  'APPROVED',
+  'EXPIRED',
+  'REJECTED',
+  'CANCELLED',
+] as const;
+export type LicenseChangeStatus = (typeof LICENSE_CHANGE_STATUSES)[number];
+export type LicenseChange = 'REMOVE' | 'ASSIGN' | 'SWAP';
+export type CheckResult = 'OK' | 'WARNING' | 'REFUSED';
+
+/** A license change request (ADR-026): dry-run and approved here, run in slice 5. */
+export const licenseChangeRequests = pgTable('license_change_requests', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  source: text('source').notNull().$type<'RECOMMENDATIONS' | 'MANUAL'>(),
+  reason: text('reason').notNull(),
+  status: text('status').notNull().$type<LicenseChangeStatus>(),
+  requestedByUserId: uuid('requested_by_user_id').notNull(),
+  viaGrantId: uuid('via_grant_id'),
+  viaOrganizationId: uuid('via_organization_id'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  dryRunAt: timestamptz('dry_run_at').notNull(),
+  approvedByUserId: uuid('approved_by_user_id'),
+  approvedAt: timestamptz('approved_at'),
+  approvalExpiresAt: timestamptz('approval_expires_at'),
+  closedByUserId: uuid('closed_by_user_id'),
+  closedAt: timestamptz('closed_at'),
+  closeNote: text('close_note'),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const licenseChangeLines = pgTable('license_change_lines', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  requestId: uuid('request_id').notNull(),
+  position: integer('position').notNull(),
+  userObjectId: uuid('user_object_id').notNull(),
+  userPrincipalName: text('user_principal_name').notNull(),
+  displayName: text('display_name'),
+  change: text('change').notNull().$type<LicenseChange>(),
+  removeSkuIds: uuid('remove_sku_ids')
+    .array()
+    .notNull()
+    .default(sql`'{}'`),
+  addSkuId: uuid('add_sku_id'),
+  recommendationId: uuid('recommendation_id'),
+  checkResult: text('check_result').notNull().$type<CheckResult>(),
+  checkReasons: text('check_reasons')
+    .array()
+    .notNull()
+    .default(sql`'{}'`),
+  observed: jsonb('observed'),
+  requestOpen: boolean('request_open').notNull().default(true),
 });

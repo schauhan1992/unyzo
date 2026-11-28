@@ -61,6 +61,12 @@ export const icons = {
       <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
     </Icon>
   ),
+  changes: (
+    <Icon>
+      <path d="M4 7h13l-3-3" />
+      <path d="M20 17H7l3 3" />
+    </Icon>
+  ),
   connections: (
     <Icon>
       <path d="M9 15 15 9" />

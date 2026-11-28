@@ -12,6 +12,8 @@ export const connectionColumns = {
   lastSyncedAt: providerConnections.lastSyncedAt,
   lastSyncError: providerConnections.lastSyncError,
   inactiveSince: providerConnections.inactiveSince,
+  writeAccess: providerConnections.writeAccess,
+  writeAllowedAt: providerConnections.writeAllowedAt,
 };
 
 /** Adds when an inactive connection's inventory will be deleted (plan D7, ADR-012). */

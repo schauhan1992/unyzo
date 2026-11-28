@@ -9,10 +9,15 @@ import {
   loadSession,
   primaryConnection,
   type Connection,
+  type CurrentOrganization,
+  type License,
   type LicenseInventory,
+  type TenantUser,
   type UserInventory,
   type UserLicense,
 } from '@/lib/api';
+import { requestForUser } from '@/lib/license-change-actions';
+import { CHANGE_ERRORS } from '@/lib/license-changes';
 import {
   apiFilterQuery,
   readFilters,
@@ -22,6 +27,69 @@ import {
 } from '@/lib/user-filters';
 
 const PAGE_SIZE = 50;
+
+/**
+ * Asks for one change to this user's licenses (D36, ADR-026). It becomes a request that's dry-run
+ * against Microsoft and needs someone else's approval: nothing changes Microsoft 365 here.
+ */
+function ChangeLicense({
+  user,
+  connectionId,
+  licenses,
+}: {
+  user: TenantUser;
+  connectionId: string;
+  licenses: License[];
+}) {
+  // Only a direct copy can be removed from the user (AT-009).
+  const direct = user.licenses.filter((l) => l.source === 'DIRECT');
+  // A tenant without licenses offers nothing to change.
+  if (licenses.length === 0) return null;
+  return (
+    <details>
+      <summary>Change a license</summary>
+      <form action={requestForUser} className="filters">
+        <input type="hidden" name="connectionId" value={connectionId} />
+        <input type="hidden" name="userObjectId" value={user.objectId} />
+        <label>
+          Change
+          <select name="change" defaultValue={direct.length > 0 ? 'SWAP' : 'ASSIGN'}>
+            {direct.length > 0 ? <option value="REMOVE">Remove</option> : null}
+            <option value="ASSIGN">Assign</option>
+            {direct.length > 0 ? <option value="SWAP">Swap</option> : null}
+          </select>
+        </label>
+        {direct.length > 0 ? (
+          <label>
+            License to remove
+            <select name="removeSkuId">
+              {direct.map((l) => (
+                <option key={l.skuId} value={l.skuId}>
+                  {l.skuPartNumber ?? l.skuId}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <label>
+          License to assign
+          <select name="addSkuId">
+            {licenses.map((l) => (
+              <option key={l.skuId} value={l.skuId}>
+                {l.skuPartNumber} ({l.available} free)
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Reason
+          <input type="text" name="reason" maxLength={1000} placeholder="Changed by hand" />
+        </label>
+        <button type="submit">Request change</button>
+      </form>
+    </details>
+  );
+}
 
 const EXPORT_PROBLEMS: Record<string, string> = {
   'no-data': 'There is nothing to download yet: no sync has completed, or the data was deleted.',
@@ -134,18 +202,30 @@ export default async function UsersPage({
   query.set('limit', String(PAGE_SIZE));
   if (cursor) query.set('cursor', cursor);
   const exportProblem = EXPORT_PROBLEMS[single(params.export) ?? ''];
+  const organization = await apiRequest<CurrentOrganization>('/v1/organizations/current', {
+    organizationId,
+  });
+  const canPropose =
+    organization.kind === 'ok' && organization.data.permissions.includes('license.action.propose');
+  const changeError = CHANGE_ERRORS[single(params.error) ?? ''];
   const [inventory, licenses] = connection
     ? await Promise.all([
         apiRequest<UserInventory>(`/v1/connections/${connection.id}/users?${query.toString()}`, {
           organizationId,
         }),
-        filters.sku
+        filters.sku || canPropose
           ? apiRequest<LicenseInventory>(`/v1/connections/${connection.id}/licenses`, {
               organizationId,
             })
           : Promise.resolve(null),
       ])
     : [null, null];
+  const changeable =
+    canPropose &&
+    licenses?.kind === 'ok' &&
+    (connection?.status === 'ACTIVE' || connection?.status === 'DEGRADED')
+      ? licenses.data.data
+      : null;
   if (inventory?.kind === 'unauthenticated') redirect('/sign-in');
   const skuName =
     filters.sku && licenses?.kind === 'ok'
@@ -158,6 +238,11 @@ export default async function UsersPage({
     <AppShell me={me} organizationId={organizationId}>
       <h1>Users</h1>
       <p className="subtitle">Everyone in your Microsoft 365 tenant, and the licenses they hold.</p>
+      {changeError ? (
+        <Notice title="The change wasn’t requested" tone="warning">
+          {changeError}
+        </Notice>
+      ) : null}
 
       {connections.kind !== 'ok' ? (
         <FailureNotice result={connections} />
@@ -260,6 +345,13 @@ export default async function UsersPage({
                                   ))}
                                 </ul>
                               )}
+                              {changeable && connection ? (
+                                <ChangeLicense
+                                  user={user}
+                                  connectionId={connection.id}
+                                  licenses={changeable}
+                                />
+                              ) : null}
                             </td>
                           </tr>
                         ))}

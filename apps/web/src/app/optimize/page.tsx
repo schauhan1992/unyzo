@@ -20,7 +20,63 @@ import {
   signOffAssessment,
   startAssessment,
 } from '@/lib/optimization-actions';
+import { requestFromRecommendations } from '@/lib/license-change-actions';
+import { CHANGE_ERRORS } from '@/lib/license-changes';
 import { BLOCKING, REASONS, RULES, savingsText, STATUS, targetName } from '@/lib/rules';
+
+/** Rules whose approved recommendations can become a license change request (D36, ADR-026). */
+const CHANGEABLE = new Set(['OPT-002', 'OPT-003', 'OPT-004', 'OPT-005', 'OPT-009']);
+
+/**
+ * Ticks approved recommendations on this page into one request, which is dry-run against
+ * Microsoft and then needs someone else's approval. Nothing changes Microsoft 365 here.
+ */
+function RequestChange({
+  recommendations,
+  connectionId,
+  back,
+}: {
+  recommendations: Recommendation[];
+  connectionId: string;
+  back: string;
+}) {
+  const approved = recommendations.filter((r) => r.status === 'APPROVED' && r.user);
+  if (approved.length === 0) return null;
+  return (
+    <form action={requestFromRecommendations} className="panel">
+      <h3>Request these changes</h3>
+      <p>
+        Approved recommendations can become a license change request. Unyzo checks each one against
+        Microsoft 365 in a dry run, then someone other than you approves it. Nothing changes yet.
+      </p>
+      <input type="hidden" name="connectionId" value={connectionId} />
+      <input type="hidden" name="back" value={back} />
+      <ul className="plain-list">
+        {approved.map((r) => (
+          <li key={r.id}>
+            <label>
+              <input type="checkbox" name="recommendationId" value={r.id} defaultChecked />{' '}
+              {r.user?.displayName ?? r.user?.userPrincipalName}
+              {r.sku?.skuPartNumber ? (
+                <span className="muted"> · {r.sku.skuPartNumber}</span>
+              ) : null}
+            </label>
+          </li>
+        ))}
+      </ul>
+      <label>
+        Reason
+        <input
+          type="text"
+          name="reason"
+          maxLength={1000}
+          placeholder="From the assessment’s approved recommendations"
+        />
+      </label>
+      <button type="submit">Request change</button>
+    </form>
+  );
+}
 
 type Tone = 'accent' | 'success' | 'warning' | 'danger' | undefined;
 
@@ -256,7 +312,7 @@ export default async function OptimizePage({
       ) : null}
       {error ? (
         <Notice title="That didn’t work" tone="warning">
-          {ERRORS[error] ?? 'Try again shortly.'}
+          {ERRORS[error] ?? CHANGE_ERRORS[error] ?? 'Try again shortly.'}
         </Notice>
       ) : null}
 
@@ -459,6 +515,15 @@ export default async function OptimizePage({
                         />
                       ))}
                     </ul>
+                    {connection &&
+                    CHANGEABLE.has(rule) &&
+                    permissions.includes('license.action.propose') ? (
+                      <RequestChange
+                        recommendations={page.data.data}
+                        connectionId={connection.id}
+                        back={`/optimize?run=${run.id}&rule=${rule}`}
+                      />
+                    ) : null}
                     <nav className="pager" aria-label="Pages">
                       {cursor ? (
                         <Link href={`/optimize?run=${run.id}&rule=${rule}`}>First page</Link>

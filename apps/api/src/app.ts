@@ -33,7 +33,16 @@ import { PortfolioService } from './modules/portfolio.service.js';
 import { PlatformOptimizationController } from './modules/platform-optimization.controller.js';
 import { PlatformOptimizationService } from './modules/platform-optimization.service.js';
 import { SessionsService } from './modules/sessions.service.js';
-import { API_CONFIG, AUTH_PROVIDER, ENTRA_FETCH, MICROSOFT_GRAPH, PG_POOL } from './tokens.js';
+import {
+  API_CONFIG,
+  AUTH_PROVIDER,
+  ENTRA_FETCH,
+  MICROSOFT_ACTIONS_GRAPH,
+  MICROSOFT_GRAPH,
+  PG_POOL,
+} from './tokens.js';
+import { LicenseChangesController } from './modules/license-changes.controller.js';
+import { LicenseChangesService } from './modules/license-changes.service.js';
 import { ConnectionsController } from './modules/connections.controller.js';
 import { ConnectionsService } from './modules/connections.service.js';
 import { InventoryController } from './modules/inventory.controller.js';
@@ -73,6 +82,7 @@ const SHARED_CONTROLLERS = [
   PlatformOptimizationController,
   PartnersController,
   PortfolioController,
+  LicenseChangesController,
 ];
 
 /** Every controller the API can register, for the contract coverage test. */
@@ -129,6 +139,7 @@ class AppModule {
         PlatformOptimizationService,
         PartnersService,
         PortfolioService,
+        LicenseChangesService,
         {
           provide: MICROSOFT_GRAPH,
           inject: [ENTRA_FETCH],
@@ -139,6 +150,21 @@ class AppModule {
                   {
                     clientId: config.MICROSOFT_INVENTORY_CLIENT_ID,
                     clientSecret: config.MICROSOFT_INVENTORY_CLIENT_SECRET,
+                  },
+                  overrides.graphOptions,
+                )
+              : null,
+        },
+        {
+          provide: MICROSOFT_ACTIONS_GRAPH,
+          inject: [ENTRA_FETCH],
+          useFactory: (fetchFn: FetchLike) =>
+            config.MICROSOFT_ACTIONS_CLIENT_ID && config.MICROSOFT_ACTIONS_CLIENT_SECRET
+              ? new GraphClient(
+                  fetchFn,
+                  {
+                    clientId: config.MICROSOFT_ACTIONS_CLIENT_ID,
+                    clientSecret: config.MICROSOFT_ACTIONS_CLIENT_SECRET,
                   },
                   overrides.graphOptions,
                 )

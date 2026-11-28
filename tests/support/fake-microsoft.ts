@@ -3,6 +3,9 @@ import { GRAPH_BASE, REQUESTED_PERMISSIONS, type FetchLike } from '@unyzo/micros
 
 export const INVENTORY_CLIENT_ID = '22222222-2222-4222-8222-222222222222';
 export const INVENTORY_CLIENT_SECRET = 'fake-inventory-secret-for-tests';
+/** The separate actions app (D22, ADR-026). */
+export const ACTIONS_CLIENT_ID = '33333333-3333-4333-8333-333333333333';
+export const ACTIONS_CLIENT_SECRET = 'fake-actions-secret-for-tests';
 const TOKEN_URL = /^https:\/\/login\.microsoftonline\.com\/([0-9a-f-]{36})\/oauth2\/v2\.0\/token$/;
 
 type Permission = (typeof REQUESTED_PERMISSIONS)[number];
@@ -48,6 +51,10 @@ export class FakeMicrosoft {
   /** Graph responses to send before normal handling, such as throttling. */
   readonly queued: (() => Response | Promise<Response>)[] = [];
   tokenEndpointDown = false;
+  /** Tenants that consented to the actions app, and the permissions each granted it. */
+  readonly actionsConsent = new Map<string, string[]>();
+  /** Every Graph call as `METHOD path`, to prove nothing but reads happened. */
+  readonly graphCalls: string[] = [];
   tokenRequests = 0;
   graphRequests: string[] = [];
   /** Largest users page, whatever `$top` asks for. Graph's own limit is 999. */
@@ -144,6 +151,7 @@ export class FakeMicrosoft {
     this.tokenRequests += 1;
     if (this.tokenEndpointDown) return new Response('', { status: 503 });
     const form = new URLSearchParams(String(init?.body));
+    if (form.get('client_id') === ACTIONS_CLIENT_ID) return this.actionsToken(tenantId, form);
     if (
       form.get('client_id') !== INVENTORY_CLIENT_ID ||
       form.get('client_secret') !== INVENTORY_CLIENT_SECRET
@@ -170,9 +178,32 @@ export class FakeMicrosoft {
     return Response.json({ token_type: 'Bearer', expires_in: 3599, access_token: token });
   }
 
+  /**
+   * The actions app's token: a JWT-shaped string whose payload carries the tenant and the granted
+   * application permissions in `roles`, as Microsoft's does. Graph doesn't accept it here, so a test
+   * fails if Unyzo ever calls Graph with it.
+   */
+  private actionsToken(tenantId: string, form: URLSearchParams): Response {
+    if (form.get('client_secret') !== ACTIONS_CLIENT_SECRET) {
+      return Response.json({ error: 'invalid_client' }, { status: 401 });
+    }
+    const roles = this.actionsConsent.get(tenantId);
+    if (!roles) {
+      return Response.json(
+        { error: 'unauthorized_client', error_description: 'AADSTS700016 private detail' },
+        { status: 400 },
+      );
+    }
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const claims = roles.length > 0 ? { tid: tenantId, roles } : { tid: tenantId };
+    const token = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode(claims)}.fake-signature`;
+    return Response.json({ token_type: 'Bearer', expires_in: 3599, access_token: token });
+  }
+
   private async graph(url: string, init: RequestInit | undefined): Promise<Response> {
     const path = url.slice(GRAPH_BASE.length);
     this.graphRequests.push(path);
+    this.graphCalls.push(`${init?.method ?? 'GET'} ${path}`);
     const queued = this.queued.shift();
     if (queued) return await queued();
     const replaced = this.intercept ? await this.intercept(path) : undefined;
@@ -206,6 +237,13 @@ export class FakeMicrosoft {
     }
     if (needs === 'Organization.Read.All') return Response.json({ value: tenant.subscriptions });
     if (needs === 'LicenseAssignment.Read.All') return Response.json({ value: tenant.skus });
+    const single = /^\/users\/([0-9a-f-]{36})(?:\?|$)/.exec(path);
+    if (single) {
+      const found = (tenant.users as { id: string }[]).find((u) => u.id === single[1]);
+      return found
+        ? Response.json(found)
+        : Response.json({ error: { code: 'Request_ResourceNotFound' } }, { status: 404 });
+    }
     return Response.json(this.usersPage(url, tenant));
   }
 

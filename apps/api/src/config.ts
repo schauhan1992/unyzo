@@ -15,6 +15,10 @@ const base = z.object({
   // unavailable and says so.
   MICROSOFT_INVENTORY_CLIENT_ID: z.uuid().optional(),
   MICROSOFT_INVENTORY_CLIENT_SECRET: z.string().min(1).optional(),
+  // The separate actions app, for license changes (D22, ADR-026). Optional: without it, write access
+  // can't be allowed, and the screens say so.
+  MICROSOFT_ACTIONS_CLIENT_ID: z.uuid().optional(),
+  MICROSOFT_ACTIONS_CLIENT_SECRET: z.string().min(1).optional(),
 });
 
 const auth = z.discriminatedUnion('AUTH_PROVIDER', [
@@ -43,6 +47,22 @@ export function loadConfig(env: Record<string, string | undefined>): ApiConfig {
   ) {
     throw new Error(
       'Invalid API configuration: set both MICROSOFT_INVENTORY_CLIENT_ID and MICROSOFT_INVENTORY_CLIENT_SECRET, or neither',
+    );
+  }
+  if (
+    (config.MICROSOFT_ACTIONS_CLIENT_ID === undefined) !==
+    (config.MICROSOFT_ACTIONS_CLIENT_SECRET === undefined)
+  ) {
+    throw new Error(
+      'Invalid API configuration: set both MICROSOFT_ACTIONS_CLIENT_ID and MICROSOFT_ACTIONS_CLIENT_SECRET, or neither',
+    );
+  }
+  if (
+    config.MICROSOFT_ACTIONS_CLIENT_ID !== undefined &&
+    config.MICROSOFT_ACTIONS_CLIENT_ID === config.MICROSOFT_INVENTORY_CLIENT_ID
+  ) {
+    throw new Error(
+      'Invalid API configuration: the actions app must be a separate app registration from the inventory app',
     );
   }
   if (config.NODE_ENV === 'production') {
