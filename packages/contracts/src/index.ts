@@ -9,3 +9,4 @@ export {
   LINE_RUN_STATUSES,
   MAX_CHANGE_LINES,
 } from './license-changes.js';
+export { RECONCILIATION_CHECKS, RECONCILIATION_WINDOW_DAYS } from './reconciliation.js';

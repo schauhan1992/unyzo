@@ -43,6 +43,8 @@ import {
 } from './tokens.js';
 import { LicenseChangesController } from './modules/license-changes.controller.js';
 import { LicenseChangesService } from './modules/license-changes.service.js';
+import { ReconciliationController } from './modules/reconciliation.controller.js';
+import { ReconciliationService } from './modules/reconciliation.service.js';
 import { ConnectionsController } from './modules/connections.controller.js';
 import { ConnectionsService } from './modules/connections.service.js';
 import { InventoryController } from './modules/inventory.controller.js';
@@ -83,6 +85,7 @@ const SHARED_CONTROLLERS = [
   PartnersController,
   PortfolioController,
   LicenseChangesController,
+  ReconciliationController,
 ];
 
 /** Every controller the API can register, for the contract coverage test. */
@@ -140,6 +143,7 @@ class AppModule {
         PartnersService,
         PortfolioService,
         LicenseChangesService,
+        ReconciliationService,
         {
           provide: MICROSOFT_GRAPH,
           inject: [ENTRA_FETCH],

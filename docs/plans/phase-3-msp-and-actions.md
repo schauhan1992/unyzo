@@ -4,7 +4,7 @@
   (section 6). D25 also settles Migration Studio's M3. Slice 1 (secrets and the permission list,
   ADR-023), slice 2 (partners and grants, ADR-024), slice 3 (the portfolio, ADR-025), slice 4
   (write consent, change requests and approvals, ADR-026) and slice 5 (running approved changes,
-  ADR-027) are built; the rest are not.
+  ADR-027) and slice 5b (subscription reconciliation, ADR-028) are built; the rest are not.
 - **Order changed:** on 2026-11-28 the owner chose the Master Product Plan's order after the
   portfolio slice (section 8).
 - **Date:** 2026-11-28
@@ -466,3 +466,67 @@ groups (D24). Email notifications.
 | D40 | One user fails: what about the others? | **They go ahead.** A failed line is retried only after reading Microsoft     |
 | D41 | When is a recommendation applied?      | **When Microsoft shows the change** on reading it back                       |
 | D42 | Subscription reconciliation (UNY-035)? | **Its own slice,** right after this one                                      |
+
+## 12. Slice 5b design: subscription reconciliation
+
+UNY-035, split from slice 5 (D42). **Read only:** Unyzo lists where Microsoft and its own records
+disagree, for a person to resolve. It never orders, cancels or changes seats. Decisions D43 to D46
+were confirmed by the owner on 2026-11-29, and the owner approved this section the same day. Built
+as designed below; ADR-028 has the details.
+
+### What it compares (D43)
+
+For the connection's latest complete sync, each difference is one item, with the figures on both
+sides:
+
+| Check                        | A difference when                                                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Term end differs             | The term end entered in Unyzo isn't the date Microsoft shows for the next renewal                       |
+| No terms                     | A paid (not trial) subscription has no terms, so its notice deadline is unknown                         |
+| Reduction not made           | The decision is to reduce to N seats, Microsoft still shows more, and renewal is within 30 days or past |
+| Cancellation not made        | The decision is to cancel, and Microsoft still shows it enabled, within 30 days of renewal or after it  |
+| Seats don't add up           | A license's subscriptions total a different number of seats than Microsoft lists as bought for it       |
+| Needs attention in Microsoft | A subscription is in warning or suspended, or a trial ends within 30 days                               |
+| No price                     | A license with paid seats has no price in the price book, so its cost is unknown                        |
+| Seats freed, still bought    | Seats freed by Unyzo's own completed license changes are still bought and unassigned                    |
+
+"Seats freed, still bought" counts the licenses removed by done lines of completed or partly done
+requests (ADR-027) since the last renewal, against the seats now unassigned, and points at the renewal
+decision as the place to act.
+
+### Working it out (D45)
+
+Live, each time the page or API is asked, from the latest sync and Unyzo's records: never stored, so
+never stale. A connection without a complete sync says so instead.
+
+### Marking an item (D44)
+
+- Someone with `renewal.manage` marks an item **Resolved** (fixed somewhere) or **Expected** (it's
+  fine as it is), with a note. Marked items are hidden by default, and can be shown.
+- A mark is tied to the figures it was made against. When they change, the item comes back unmarked,
+  so a mark never hides a new problem. Each mark is audited.
+
+### Who (D46)
+
+`contract.read` sees the list, including partner staff granted it. Only `renewal.manage`, which no
+grant carries, marks items, so only the customer's own people decide.
+
+### Screens
+
+A **Reconciliation** section on Renewals: the items grouped by check, each with Microsoft's figure,
+Unyzo's figure, a link to where it's fixed (terms, decision or price book), and Resolved or Expected.
+The overview shows how many items are open.
+
+### Not in this slice
+
+Ordering or cancelling seats (never, in Phase 3). Partner Center data. Email alerts. A history of
+differences over time (D45).
+
+### Decisions for the owner
+
+| #   | Decision               | Confirmed by the owner on 2026-11-29                                                               |
+| --- | ---------------------- | -------------------------------------------------------------------------------------------------- |
+| D43 | Which differences?     | **All four groups:** dates and terms, decisions not made, seats and status, prices and freed seats |
+| D44 | How is one dealt with? | **Marked Resolved or Expected, with a note.** It returns if its figures change                     |
+| D45 | When is it worked out? | **Live, when asked.** Only the marks are stored                                                    |
+| D46 | Who sees and marks it? | **`contract.read` sees, `renewal.manage` marks:** the customer's own people decide                 |

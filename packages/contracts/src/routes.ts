@@ -6,6 +6,7 @@ import { defineRoute } from './contract.js';
 import { partnerRoutes } from './partners.js';
 import { licenseChangeRoutes } from './license-changes.js';
 import { portfolioRoutes } from './portfolio.js';
+import { reconciliationRoutes } from './reconciliation.js';
 
 // Responses use strict objects, so a handler that starts returning an unexpected field fails
 // response checking instead of leaking it.
@@ -1306,6 +1307,7 @@ export const routes = {
   ...partnerRoutes,
   ...portfolioRoutes,
   ...licenseChangeRoutes,
+  ...reconciliationRoutes,
 } as const;
 
 export type Routes = typeof routes;

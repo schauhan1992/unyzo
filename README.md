@@ -148,3 +148,6 @@ The following are not built yet:
   Microsoft and approved by someone else, for 14 days. An IT admin runs an approved request: the
   worker changes each user once, reads it back, and never repeats a write blindly. **Tested against a
   fake Microsoft only**: the live check on a tenant that allows changes is slice 7.
+- **Subscription reconciliation (Phase 3 slice 5b, ADR-028):** the Renewals page lists where
+  Microsoft and Unyzo's terms, decisions and prices disagree, worked out each time it opens;
+  owners mark each Resolved or Expected, and a mark lapses when the figures change.
