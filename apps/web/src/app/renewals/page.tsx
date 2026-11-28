@@ -1,11 +1,13 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { AppShell } from '@/components/app-shell';
+import { ReconciliationSection } from '@/components/reconciliation';
 import { FailureNotice, Notice } from '@/components/states';
 import {
   apiRequest,
   loadSession,
   type CurrentOrganization,
+  type Reconciliation,
   type Renewal,
   type RenewalChoice,
   type RenewalList,
@@ -29,9 +31,11 @@ const CHOICES: Record<RenewalChoice, string> = {
 
 const ERRORS: Record<string, string> = {
   VERSION_CONFLICT:
-    'Someone else changed this decision first. It’s shown below: check it and save again.',
+    'Someone changed this first. It’s shown below as it is now: check it and save again.',
   VALIDATION_FAILED: 'Give how many licenses to keep when reducing, and only then.',
   PERMISSION_DENIED: 'Your role can’t record renewal decisions.',
+  NOTE_REQUIRED: 'Say why when marking a difference.',
+  NOT_FOUND: 'That difference isn’t there any more: it may have been fixed.',
 };
 
 function DecisionForm({ renewal }: { renewal: Renewal }) {
@@ -80,9 +84,9 @@ function DecisionForm({ renewal }: { renewal: Renewal }) {
 export default async function RenewalsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ result?: string; error?: string }>;
+  searchParams: Promise<{ result?: string; error?: string; marked?: string }>;
 }) {
-  const { result, error } = await searchParams;
+  const { result, error, marked } = await searchParams;
   const session = await loadSession();
   if (session.kind === 'unauthenticated') redirect('/sign-in');
   if (session.kind !== 'ok') {
@@ -95,11 +99,14 @@ export default async function RenewalsPage({
   const { me, organizationId } = session.data;
   if (!organizationId) redirect('/');
 
-  const [organization, renewals] = await Promise.all([
+  const [organization, renewals, reconciliation] = await Promise.all([
     apiRequest<CurrentOrganization>('/v1/organizations/current', { organizationId }),
     apiRequest<RenewalList>('/v1/renewals', { organizationId }),
+    apiRequest<Reconciliation>('/v1/reconciliation', { organizationId }),
   ]);
-  if ([organization, renewals].some((r) => r.kind === 'unauthenticated')) redirect('/sign-in');
+  if ([organization, renewals, reconciliation].some((r) => r.kind === 'unauthenticated')) {
+    redirect('/sign-in');
+  }
   const canDecide =
     organization.kind === 'ok' && organization.data.permissions.includes('renewal.manage');
 
@@ -110,6 +117,11 @@ export default async function RenewalsPage({
         When each subscription renews, the last day to change it, and what you plan to do. Unyzo
         changes nothing in Microsoft 365: make the change with Microsoft or your partner.
       </p>
+      {result === 'marked' ? (
+        <Notice title="Saved" tone="success">
+          The mark was recorded. Nothing changed in Microsoft 365.
+        </Notice>
+      ) : null}
       {result === 'decision-saved' ? (
         <Notice title="Saved" tone="success">
           The decision was recorded. Nothing changed in Microsoft 365.
@@ -214,6 +226,14 @@ export default async function RenewalsPage({
           </div>
         </section>
       )}
+
+      {reconciliation.kind === 'ok' ? (
+        <ReconciliationSection
+          items={reconciliation.data.data}
+          canMark={canDecide}
+          showMarked={marked === '1'}
+        />
+      ) : null}
     </AppShell>
   );
 }

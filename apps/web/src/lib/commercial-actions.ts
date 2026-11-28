@@ -105,3 +105,31 @@ export async function saveRenewalDecision(form: FormData): Promise<void> {
       : `/renewals?error=${errorCodeOf(result.body) ?? 'failed'}`,
   );
 }
+
+/**
+ * Marks a reconciliation item Resolved or Expected, with a note, or clears its mark (ADR-028). The
+ * figures shown go with it, so a mark never covers figures nobody saw. Changes nothing in Microsoft.
+ */
+export async function markReconciliation(form: FormData): Promise<void> {
+  const session = await loadSession();
+  if (session.kind === 'unauthenticated') redirect('/sign-in');
+  const organizationId = session.kind === 'ok' ? session.data.organizationId : null;
+  if (!organizationId) redirect('/renewals?error=failed');
+  const mark = text(form, 'mark');
+  const result = await apiSend('/v1/reconciliation/marks', {
+    method: 'PUT',
+    organizationId,
+    body: {
+      connectionId: text(form, 'connectionId'),
+      key: text(form, 'key'),
+      fingerprint: text(form, 'fingerprint'),
+      mark: mark === 'RESOLVED' || mark === 'EXPECTED' ? mark : null,
+      note: text(form, 'note') || null,
+    },
+  });
+  redirect(
+    result.status === 200
+      ? '/renewals?result=marked#reconciliation'
+      : `/renewals?error=${errorCodeOf(result.body) ?? 'failed'}#reconciliation`,
+  );
+}

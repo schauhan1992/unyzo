@@ -575,3 +575,16 @@ export const licenseChangeLines = pgTable('license_change_lines', {
   claimToken: uuid('claim_token'),
   finishedAt: timestamptz('finished_at'),
 });
+
+/** A person's mark on a reconciliation item (ADR-028, D44). The items themselves aren't stored. */
+export const reconciliationMarks = pgTable('reconciliation_marks', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  itemKey: text('item_key').notNull(),
+  fingerprint: text('fingerprint').notNull(),
+  mark: text('mark').notNull().$type<'RESOLVED' | 'EXPECTED'>(),
+  note: text('note').notNull(),
+  markedByUserId: uuid('marked_by_user_id'),
+  markedAt: timestamptz('marked_at').notNull().defaultNow(),
+});

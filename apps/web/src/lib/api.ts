@@ -625,3 +625,36 @@ export interface LicenseChangeLine {
 export interface LicenseChange extends LicenseChangeSummary {
   lines: LicenseChangeLine[];
 }
+
+/** A difference between Microsoft and Unyzo's records (ADR-028), worked out when asked. */
+export interface ReconciliationItem {
+  connectionId: string;
+  key: string;
+  check:
+    | 'TERM_END_DIFFERS'
+    | 'NO_TERMS'
+    | 'REDUCTION_NOT_MADE'
+    | 'CANCELLATION_NOT_MADE'
+    | 'SEATS_DONT_ADD_UP'
+    | 'NEEDS_ATTENTION'
+    | 'NO_PRICE'
+    | 'FREED_SEATS_STILL_BOUGHT';
+  subscriptionId: string | null;
+  skuId: string;
+  skuPartNumber: string | null;
+  microsoft: string;
+  unyzo: string;
+  fingerprint: string;
+  mark: {
+    status: 'RESOLVED' | 'EXPECTED';
+    note: string;
+    by: { id: string; displayName: string } | null;
+    at: string;
+  } | null;
+}
+
+export interface Reconciliation {
+  today: string;
+  open: number;
+  data: ReconciliationItem[];
+}

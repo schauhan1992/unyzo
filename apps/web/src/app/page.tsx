@@ -14,6 +14,7 @@ import {
   type CurrentOrganization,
   type InventorySummary,
   type Member,
+  type Reconciliation,
 } from '@/lib/api';
 
 function Stat({ label, value, href }: { label: string; value: number; href?: string }) {
@@ -184,6 +185,11 @@ export default async function OverviewPage() {
       })
     : null;
   if (summary?.kind === 'unauthenticated') redirect('/sign-in');
+  // Open reconciliation differences (ADR-028), for roles that can read contracts.
+  const reconciliation =
+    organization.kind === 'ok' && organization.data.permissions.includes('contract.read')
+      ? await apiRequest<Reconciliation>('/v1/reconciliation', { organizationId })
+      : null;
 
   return (
     <AppShell me={me} organizationId={organizationId}>
@@ -196,6 +202,16 @@ export default async function OverviewPage() {
           </p>
           {canReadLicenses ? (
             <Dashboard connections={connections} connection={connection} summary={summary} />
+          ) : null}
+          {reconciliation?.kind === 'ok' && reconciliation.data.open > 0 ? (
+            <Notice
+              title={`${reconciliation.data.open} subscription ${
+                reconciliation.data.open === 1 ? 'difference' : 'differences'
+              } to look at`}
+            >
+              Microsoft and Unyzo’s records disagree.{' '}
+              <Link href="/renewals#reconciliation">See reconciliation</Link>.
+            </Notice>
           ) : null}
           <section className="panel">
             <h2>What you can do here</h2>
