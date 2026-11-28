@@ -4,6 +4,7 @@ import { FEATURE_FLAG_KEYS } from '@unyzo/feature-flags';
 import { z } from 'zod';
 import { defineRoute } from './contract.js';
 import { partnerRoutes } from './partners.js';
+import { licenseChangeRoutes } from './license-changes.js';
 import { portfolioRoutes } from './portfolio.js';
 
 // Responses use strict objects, so a handler that starts returning an unexpected field fails
@@ -60,6 +61,9 @@ const connection = z.strictObject({
   // When it was disconnected or its access was removed. Its data is deleted 30 days later (D7).
   inactiveSince: timestamp.nullable(),
   dataDeletedAfter: timestamp.nullable(),
+  // Whether license changes are allowed, through the separate actions app (ADR-026, D22).
+  writeAccess: z.enum(['NONE', 'ALLOWED', 'REMOVED']),
+  writeAllowedAt: timestamp.nullable(),
 });
 
 const syncRun = z.strictObject({
@@ -1301,6 +1305,7 @@ export const routes = {
 
   ...partnerRoutes,
   ...portfolioRoutes,
+  ...licenseChangeRoutes,
 } as const;
 
 export type Routes = typeof routes;

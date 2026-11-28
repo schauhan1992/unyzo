@@ -5,14 +5,20 @@ import {
   GraphClient,
   MicrosoftError,
   parseRetryAfter,
+  readLiveSeats,
+  readLiveUser,
   REQUESTED_PERMISSIONS,
   verifyInventoryAccess,
 } from '@unyzo/microsoft-graph';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  ACTIONS_CLIENT_ID,
+  ACTIONS_CLIENT_SECRET,
   FakeMicrosoft,
   INVENTORY_CLIENT_ID,
   INVENTORY_CLIENT_SECRET,
+  sku,
+  user,
 } from '../support/fake-microsoft.js';
 
 const TENANT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -169,6 +175,109 @@ describe('GraphClient', () => {
     await expect(
       verifyInventoryAccess(new GraphClient(microsoft.fetch, credentials), TENANT),
     ).resolves.toEqual({ missing: 'LicenseAssignment.Read.All' });
+  });
+});
+
+describe('what a dry run reads (ADR-026)', () => {
+  const USER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const E5 = '06ebc4ee-1bb5-47dd-8120-11324bc54e06';
+  const GROUP = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  let microsoft: FakeMicrosoft;
+
+  beforeEach(() => {
+    microsoft = new FakeMicrosoft();
+    microsoft.consent(TENANT);
+  });
+
+  it('reads the actions app’s permissions from a fresh token, calling nothing with it', async () => {
+    const actions = new GraphClient(microsoft.fetch, {
+      clientId: ACTIONS_CLIENT_ID,
+      clientSecret: ACTIONS_CLIENT_SECRET,
+    });
+    await expect(actions.grantedPermissions(TENANT)).rejects.toMatchObject({
+      kind: 'not_consented',
+    });
+    microsoft.actionsConsent.set(TENANT, []);
+    expect(await actions.grantedPermissions(TENANT)).toEqual([]);
+    microsoft.actionsConsent.set(TENANT, ['LicenseAssignment.ReadWrite.All']);
+    // A new token each time: a cached one would keep the permissions it was issued with.
+    expect(await actions.grantedPermissions(TENANT)).toEqual(['LicenseAssignment.ReadWrite.All']);
+    expect(microsoft.graphCalls).toEqual([]);
+    await expect(actions.grantedPermissions('not-a-tenant')).rejects.toThrow('Invalid tenant ID');
+  });
+
+  it('refuses a token that isn’t a JWT for this tenant, or whose roles aren’t a list', async () => {
+    const token = (claims: object | string) => {
+      const payload =
+        typeof claims === 'string'
+          ? claims
+          : Buffer.from(JSON.stringify(claims)).toString('base64url');
+      return async () =>
+        Response.json({ access_token: `header.${payload}.signature`, expires_in: 3599 });
+    };
+    for (const claims of [
+      { tid: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', roles: [] },
+      { tid: TENANT, roles: 'LicenseAssignment.ReadWrite.All' },
+      { tid: TENANT, roles: [1] },
+      '!!not-json!!',
+    ]) {
+      const client = new GraphClient(token(claims), credentials);
+      await expect(client.grantedPermissions(TENANT)).rejects.toMatchObject({
+        kind: 'invalid_response',
+      });
+    }
+    const opaque = new GraphClient(
+      async () => Response.json({ access_token: 'opaque', expires_in: 3599 }),
+      credentials,
+    );
+    await expect(opaque.grantedPermissions(TENANT)).rejects.toMatchObject({
+      kind: 'invalid_response',
+    });
+  });
+
+  it('reads one user’s licenses and where each comes from, or null when the user is gone', async () => {
+    const client = new GraphClient(microsoft.fetch, credentials);
+    microsoft.setUsers(TENANT, [
+      {
+        ...user(USER, 'Alice', [{ skuId: E5.toUpperCase() }, { skuId: E5, group: GROUP }], false),
+        usageLocation: '',
+      },
+    ]);
+    expect(await readLiveUser(client, TENANT, USER)).toEqual({
+      accountEnabled: false,
+      usageLocation: null,
+      licenses: [
+        { skuId: E5, assignedByGroup: null },
+        { skuId: E5, assignedByGroup: GROUP },
+      ],
+    });
+    expect(await readLiveUser(client, TENANT, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')).toBeNull();
+    await expect(readLiveUser(client, TENANT, 'x')).rejects.toThrow('Invalid user ID');
+
+    for (const body of [
+      { licenseAssignmentStates: 'none' },
+      { licenseAssignmentStates: [{ skuId: 'nope' }] },
+      { licenseAssignmentStates: [{ skuId: E5, assignedByGroup: 7 }] },
+    ]) {
+      microsoft.intercept = () => Response.json(body);
+      await expect(readLiveUser(client, TENANT, USER)).rejects.toMatchObject({
+        kind: 'invalid_response',
+      });
+    }
+  });
+
+  it('reads seats bought and used per license, refusing anything malformed', async () => {
+    const client = new GraphClient(microsoft.fetch, credentials);
+    microsoft.setSkus(TENANT, [sku(E5, 'SPE_E5', { enabled: 5, consumed: 3 })]);
+    expect(await readLiveSeats(client, TENANT)).toEqual(
+      new Map([[E5, { enabled: 5, consumed: 3 }]]),
+    );
+    for (const body of [{ value: 'none' }, { value: [{ skuId: E5, consumedUnits: 1 }] }]) {
+      microsoft.intercept = () => Response.json(body);
+      await expect(readLiveSeats(client, TENANT)).rejects.toMatchObject({
+        kind: 'invalid_response',
+      });
+    }
   });
 });
 

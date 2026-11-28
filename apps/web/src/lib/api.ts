@@ -6,6 +6,8 @@ export const ORGANIZATION_COOKIE = 'unyzo_organization';
 export const AUTH_FLOW_COOKIE = 'unyzo_auth_flow';
 export const SIGN_IN_REFERENCE_COOKIE = 'unyzo_sign_in_reference';
 export const CONSENT_FLOW_COOKIE = 'unyzo_consent_flow';
+/** The separate write consent's flow (ADR-026): organization, connection and flow secret. */
+export const WRITE_CONSENT_FLOW_COOKIE = 'unyzo_write_consent_flow';
 
 export const baseCookie = {
   httpOnly: true,
@@ -149,6 +151,9 @@ export interface Connection {
   subscriptionsStatus?: 'AVAILABLE' | 'PERMISSION_MISSING' | 'UNAVAILABLE' | null;
   /** When its inventory is deleted, 30 days after it became inactive. */
   dataDeletedAfter: string | null;
+  /** Whether license changes are allowed, through the separate actions app (ADR-026). */
+  writeAccess: 'NONE' | 'ALLOWED' | 'REMOVED';
+  writeAllowedAt: string | null;
 }
 
 export interface InventorySummary {
@@ -561,4 +566,44 @@ export interface PortfolioRenewal {
   stage: Renewal['stage'];
   monthlyCost: string | null;
   decision: RenewalChoice | null;
+}
+
+export type LicenseChangeStatus =
+  'AWAITING_APPROVAL' | 'REFUSED' | 'APPROVED' | 'EXPIRED' | 'REJECTED' | 'CANCELLED';
+
+/** A license change request (ADR-026). Nothing in it has changed Microsoft 365. */
+export interface LicenseChangeSummary {
+  id: string;
+  connectionId: string;
+  source: 'RECOMMENDATIONS' | 'MANUAL';
+  reason: string;
+  status: LicenseChangeStatus;
+  requestedBy: { id: string; displayName: string } | null;
+  viaPartner: { id: string; name: string } | null;
+  createdAt: string;
+  dryRunAt: string;
+  dryRunFresh: boolean;
+  approvedBy: { id: string; displayName: string } | null;
+  approvedAt: string | null;
+  approvalExpiresAt: string | null;
+  closedBy: { id: string; displayName: string } | null;
+  closedAt: string | null;
+  closeNote: string | null;
+  counts: { ok: number; warning: number; refused: number };
+}
+
+export interface LicenseChangeLine {
+  id: string;
+  position: number;
+  user: { objectId: string; userPrincipalName: string; displayName: string | null };
+  change: 'REMOVE' | 'ASSIGN' | 'SWAP';
+  remove: { skuId: string; partNumber: string | null }[];
+  add: { skuId: string; partNumber: string | null } | null;
+  recommendation: { id: string; ruleCode: string } | null;
+  checkResult: 'OK' | 'WARNING' | 'REFUSED';
+  checkReasons: string[];
+}
+
+export interface LicenseChange extends LicenseChangeSummary {
+  lines: LicenseChangeLine[];
 }

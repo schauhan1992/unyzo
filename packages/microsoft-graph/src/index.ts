@@ -1,5 +1,5 @@
 /**
- * Read-only Microsoft Graph access with application permissions (ADR-009). Tokens are short-lived,
+ * Microsoft Graph access with application permissions (ADR-009, ADR-026). Tokens are short-lived,
  * held in memory only, and obtained per tenant with Unyzo's own app credential.
  */
 const LOGIN_HOST = 'https://login.microsoftonline.com';
@@ -15,7 +15,7 @@ const TENANT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
  *
  * - `inventory`: the read-only app every connected tenant consents to (ADR-009).
  * - `actions`: the separate write app (Phase 3 decision D22), consented on its own by a customer that
- *   wants Unyzo to change licenses. Not used until Phase 3 slice 4.
+ *   wants Unyzo to change licenses. Slice 4 only reads its token's permissions (ADR-026).
  */
 export const CAPABILITIES = {
   inventory: {
@@ -255,11 +255,40 @@ export class GraphClient {
   /** A GET to Graph for one tenant. Retries throttling and transient failures within limits. */
   async get<T>(tenantId: string, path: string): Promise<T> {
     const response = await this.authorized(tenantId, path, 'follow');
+    return readJson<T>(response);
+  }
+
+  /** Like `get`, but null when Graph answers 404, such as for a user deleted since the last sync. */
+  async getOptional<T>(tenantId: string, path: string): Promise<T | null> {
+    const response = await this.authorized(tenantId, path, 'follow', true);
+    if (response.status === 404) return null;
+    return readJson<T>(response);
+  }
+
+  /**
+   * The application permissions this app holds in a tenant, read from a newly issued token's `roles`
+   * claim (ADR-026). Nothing is called with the token, so checking write access changes nothing. A
+   * fresh token is used, since a cached one keeps the permissions it was issued with.
+   */
+  async grantedPermissions(tenantId: string): Promise<string[]> {
+    if (!isTenantId(tenantId)) throw new Error('Invalid tenant ID');
+    this.tokens.delete(tenantId);
+    const token = await this.token(tenantId);
+    const payload = token.split('.')[1];
+    if (!payload) throw new MicrosoftError('invalid_response');
+    let claims: { roles?: unknown; tid?: unknown };
     try {
-      return (await response.json()) as T;
+      claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as typeof claims;
     } catch {
       throw new MicrosoftError('invalid_response');
     }
+    // A token for another tenant would say nothing about this one.
+    if (claims.tid !== tenantId) throw new MicrosoftError('invalid_response');
+    if (claims.roles === undefined) return [];
+    if (!Array.isArray(claims.roles) || !claims.roles.every((r) => typeof r === 'string')) {
+      throw new MicrosoftError('invalid_response');
+    }
+    return claims.roles as string[];
   }
 
   /**
@@ -287,6 +316,7 @@ export class GraphClient {
     tenantId: string,
     path: string,
     redirect: 'follow' | 'manual',
+    allowNotFound = false,
   ): Promise<Response> {
     if (!isTenantId(tenantId)) throw new Error('Invalid tenant ID');
     if (!path.startsWith('/')) throw new Error('Graph paths must start with /');
@@ -300,6 +330,7 @@ export class GraphClient {
       });
 
       if (response.ok || (redirect === 'manual' && response.status === 302)) return response;
+      if (allowNotFound && response.status === 404) return response;
       if (response.status === 401 && !refreshedToken) {
         // The cached token may have been invalidated early. Get a fresh one, once.
         this.tokens.delete(tenantId);
@@ -393,4 +424,92 @@ export async function verifyInventoryAccess(
     }
   }
   return { missing: null };
+}
+
+async function readJson<T>(response: Response): Promise<T> {
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new MicrosoftError('invalid_response');
+  }
+}
+
+/** One license a user holds, and where from: directly, or from a group (AT-009). */
+export interface LiveLicense {
+  skuId: string;
+  assignedByGroup: string | null;
+}
+
+/** What a dry run reads about one user now (ADR-026). */
+export interface LiveUser {
+  accountEnabled: boolean | null;
+  usageLocation: string | null;
+  licenses: LiveLicense[];
+}
+
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * A user's licenses as Microsoft holds them now, with the read-only app. Null when the user no
+ * longer exists. Anything unexpected is refused rather than guessed.
+ */
+export async function readLiveUser(
+  client: GraphClient,
+  tenantId: string,
+  userId: string,
+): Promise<LiveUser | null> {
+  if (!ID.test(userId)) throw new Error('Invalid user ID');
+  const body = await client.getOptional<{
+    accountEnabled?: unknown;
+    usageLocation?: unknown;
+    licenseAssignmentStates?: unknown;
+  }>(
+    tenantId,
+    `/users/${userId}?$select=id,accountEnabled,usageLocation,assignedLicenses,licenseAssignmentStates`,
+  );
+  if (!body) return null;
+  if (!Array.isArray(body.licenseAssignmentStates)) throw new MicrosoftError('invalid_response');
+  const licenses = body.licenseAssignmentStates.map((state: unknown) => {
+    const s = state as { skuId?: unknown; assignedByGroup?: unknown };
+    const skuId = typeof s.skuId === 'string' ? s.skuId.toLowerCase() : '';
+    const group = s.assignedByGroup;
+    if (!ID.test(skuId) || (group !== null && group !== undefined && typeof group !== 'string')) {
+      throw new MicrosoftError('invalid_response');
+    }
+    return { skuId, assignedByGroup: typeof group === 'string' ? group.toLowerCase() : null };
+  });
+  return {
+    accountEnabled: typeof body.accountEnabled === 'boolean' ? body.accountEnabled : null,
+    usageLocation:
+      typeof body.usageLocation === 'string' && body.usageLocation !== ''
+        ? body.usageLocation
+        : null,
+    licenses,
+  };
+}
+
+/** Seats per license in the tenant now: what's bought and enabled, and how many are in use. */
+export async function readLiveSeats(
+  client: GraphClient,
+  tenantId: string,
+): Promise<Map<string, { enabled: number; consumed: number }>> {
+  const body = await client.get<{ value?: unknown }>(
+    tenantId,
+    '/subscribedSkus?$select=skuId,prepaidUnits,consumedUnits',
+  );
+  if (!Array.isArray(body.value)) throw new MicrosoftError('invalid_response');
+  const seats = new Map<string, { enabled: number; consumed: number }>();
+  for (const item of body.value as {
+    skuId?: unknown;
+    consumedUnits?: unknown;
+    prepaidUnits?: { enabled?: unknown };
+  }[]) {
+    const skuId = typeof item.skuId === 'string' ? item.skuId.toLowerCase() : '';
+    const enabled = item.prepaidUnits?.enabled;
+    if (!ID.test(skuId) || typeof enabled !== 'number' || typeof item.consumedUnits !== 'number') {
+      throw new MicrosoftError('invalid_response');
+    }
+    seats.set(skuId, { enabled, consumed: item.consumedUnits });
+  }
+  return seats;
 }

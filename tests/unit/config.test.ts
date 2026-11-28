@@ -13,6 +13,30 @@ const entra = {
 };
 
 describe('API configuration', () => {
+  it('takes the actions app as a pair, and never the inventory app itself (D22)', () => {
+    const id = '22222222-2222-4222-8222-222222222222';
+    expect(() => loadConfig({ ...database, ...dev, MICROSOFT_ACTIONS_CLIENT_ID: id })).toThrow(
+      /MICROSOFT_ACTIONS_CLIENT_ID and MICROSOFT_ACTIONS_CLIENT_SECRET/,
+    );
+    expect(() =>
+      loadConfig({
+        ...database,
+        ...dev,
+        MICROSOFT_INVENTORY_CLIENT_ID: id,
+        MICROSOFT_INVENTORY_CLIENT_SECRET: 'inventory',
+        MICROSOFT_ACTIONS_CLIENT_ID: id,
+        MICROSOFT_ACTIONS_CLIENT_SECRET: 'actions',
+      }),
+    ).toThrow(/separate app registration/);
+    const config = loadConfig({
+      ...database,
+      ...dev,
+      MICROSOFT_ACTIONS_CLIENT_ID: '33333333-3333-4333-8333-333333333333',
+      MICROSOFT_ACTIONS_CLIENT_SECRET: 'actions',
+    });
+    expect(config.MICROSOFT_ACTIONS_CLIENT_ID).toBe('33333333-3333-4333-8333-333333333333');
+  });
+
   it('refuses dev auth in production', () => {
     expect(() => loadConfig({ ...database, ...dev, NODE_ENV: 'production' })).toThrow(
       /not allowed in production/,

@@ -71,6 +71,7 @@ describe('secrets (ADR-023)', () => {
       'database-url',
       'entra-client-secret',
       'microsoft-inventory-client-secret',
+      'microsoft-actions-client-secret',
     ]);
     // The user-assigned identity, when named.
     expect(vault.opened).toEqual([{ url: VAULT, clientId: 'identity-id' }]);
