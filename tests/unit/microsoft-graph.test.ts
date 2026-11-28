@@ -1,6 +1,7 @@
 import {
   ACTIONS_APP_PERMISSIONS,
   assignLicense,
+  blockSignIn,
   buildAdminConsentUrl,
   CAPABILITIES,
   GraphClient,
@@ -8,6 +9,8 @@ import {
   parseRetryAfter,
   readLiveSeats,
   readLiveUser,
+  readSignInState,
+  revokeSessions,
   REQUESTED_PERMISSIONS,
   verifyInventoryAccess,
 } from '@unyzo/microsoft-graph';
@@ -381,6 +384,67 @@ describe('a write (ADR-027)', () => {
   });
 });
 
+describe('offboarding’s calls (ADR-029)', () => {
+  const USER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+  function recording(answer: () => Response) {
+    const calls: { url: string; method: string; body: string | null }[] = [];
+    const client = new GraphClient(async (url, init) => {
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 't', expires_in: 3599 });
+      calls.push({
+        url,
+        method: init?.method ?? 'GET',
+        body: typeof init?.body === 'string' ? init.body : null,
+      });
+      return answer();
+    }, credentials);
+    return { client, calls };
+  }
+
+  it('blocks sign-in with a PATCH Microsoft answers with no content, and revokes sessions', async () => {
+    const block = recording(() => new Response(null, { status: 204 }));
+    await blockSignIn(block.client, TENANT, USER);
+    expect(block.calls).toEqual([
+      {
+        url: `https://graph.microsoft.com/v1.0/users/${USER}`,
+        method: 'PATCH',
+        body: '{"accountEnabled":false}',
+      },
+    ]);
+    const revoke = recording(() => Response.json({ value: true }));
+    await revokeSessions(revoke.client, TENANT, USER);
+    expect(revoke.calls[0]).toMatchObject({
+      url: `https://graph.microsoft.com/v1.0/users/${USER}/revokeSignInSessions`,
+      method: 'POST',
+    });
+    await expect(blockSignIn(block.client, TENANT, 'x')).rejects.toThrow('Invalid user ID');
+    await expect(revokeSessions(block.client, TENANT, 'x')).rejects.toThrow('Invalid user ID');
+  });
+
+  it('reads whether sign-in is blocked and when sessions were last revoked', async () => {
+    const at = '2026-11-29T10:00:00Z';
+    const state = recording(() =>
+      Response.json({ accountEnabled: false, signInSessionsValidFromDateTime: at }),
+    );
+    expect(await readSignInState(state.client, TENANT, USER)).toEqual({
+      accountEnabled: false,
+      sessionsValidFrom: at,
+    });
+    const gone = recording(() => Response.json({}, { status: 404 }));
+    expect(await readSignInState(gone.client, TENANT, USER)).toBeNull();
+    const odd = recording(() => Response.json({ signInSessionsValidFromDateTime: 5 }));
+    await expect(readSignInState(odd.client, TENANT, USER)).rejects.toMatchObject({
+      kind: 'invalid_response',
+    });
+    const unknown = recording(() => Response.json({}));
+    expect(await readSignInState(unknown.client, TENANT, USER)).toEqual({
+      accountEnabled: null,
+      sessionsValidFrom: null,
+    });
+    await expect(readSignInState(state.client, TENANT, 'x')).rejects.toThrow('Invalid user ID');
+  });
+});
+
 describe('permissions per capability (ADR-023)', () => {
   it('keeps the inventory app read-only, and writes in the separate actions app', () => {
     expect(REQUESTED_PERMISSIONS).toEqual([
@@ -390,10 +454,21 @@ describe('permissions per capability (ADR-023)', () => {
       'Organization.Read.All',
     ]);
     expect(REQUESTED_PERMISSIONS.some((p) => p.includes('Write'))).toBe(false);
-    expect(ACTIONS_APP_PERMISSIONS).toEqual(['LicenseAssignment.ReadWrite.All']);
-    // Each capability belongs to exactly one app, and every permission is listed once.
-    const all = Object.values(CAPABILITIES).flatMap((c) => [...c.permissions]);
-    expect(new Set(all).size).toBe(all.length);
+    // The actions app: license changes, then offboarding, which needs User.Read.All alongside its
+    // write permission in the same app (ADR-029).
+    expect(ACTIONS_APP_PERMISSIONS).toEqual([
+      'LicenseAssignment.ReadWrite.All',
+      'User.EnableDisableAccount.All',
+      'User.RevokeSessions.All',
+      'User.Read.All',
+    ]);
+    // Each capability belongs to exactly one app, and no app lists a permission twice.
+    for (const app of ['inventory', 'actions'] as const) {
+      const all = Object.values(CAPABILITIES)
+        .filter((c) => c.app === app)
+        .flatMap((c) => [...c.permissions]);
+      expect(new Set(all).size).toBe(all.length);
+    }
     for (const capability of Object.values(CAPABILITIES)) {
       expect(capability.purpose.length).toBeGreaterThan(10);
       const inApp =

@@ -588,3 +588,62 @@ export const reconciliationMarks = pgTable('reconciliation_marks', {
   markedByUserId: uuid('marked_by_user_id'),
   markedAt: timestamptz('marked_at').notNull().defaultNow(),
 });
+
+export type OffboardingStatus =
+  'REQUESTED' | 'APPROVED' | 'CUTTING_OFF' | 'CHECKLIST' | 'COMPLETED' | 'REJECTED' | 'CANCELLED';
+export type OffboardingStep =
+  | 'BLOCK_SIGN_IN'
+  | 'REVOKE_SESSIONS'
+  | 'HOLDS_CHECKED'
+  | 'MAILBOX_SHARED'
+  | 'MAILBOX_ACCESS'
+  | 'ONEDRIVE_HANDOVER';
+export type OffboardingStepStatus =
+  'PENDING' | 'QUEUED' | 'RUNNING' | 'DONE' | 'NOT_NEEDED' | 'MANUAL';
+
+/** A leaver's offboarding (ADR-029). */
+export const offboardingRequests = pgTable('offboarding_requests', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  connectionId: uuid('connection_id').notNull(),
+  userObjectId: uuid('user_object_id').notNull(),
+  userPrincipalName: text('user_principal_name').notNull(),
+  displayName: text('display_name'),
+  lastDay: date('last_day', { mode: 'string' }).notNull(),
+  managerObjectId: uuid('manager_object_id'),
+  managerPrincipalName: text('manager_principal_name'),
+  reason: text('reason').notNull(),
+  status: text('status').notNull().$type<OffboardingStatus>(),
+  requestedByUserId: uuid('requested_by_user_id').notNull(),
+  viaGrantId: uuid('via_grant_id'),
+  viaOrganizationId: uuid('via_organization_id'),
+  createdAt: timestamptz('created_at').notNull().defaultNow(),
+  approvedByUserId: uuid('approved_by_user_id'),
+  approvedAt: timestamptz('approved_at'),
+  cutOffByUserId: uuid('cut_off_by_user_id'),
+  cutOffAt: timestamptz('cut_off_at'),
+  closedByUserId: uuid('closed_by_user_id'),
+  closedAt: timestamptz('closed_at'),
+  closeNote: text('close_note'),
+  licenseRequestId: uuid('license_request_id'),
+  completedAt: timestamptz('completed_at'),
+  updatedAt: timestamptz('updated_at').notNull().defaultNow(),
+});
+
+export const offboardingSteps = pgTable('offboarding_steps', {
+  id: uuid('id').primaryKey(),
+  organizationId: uuid('organization_id').notNull(),
+  requestId: uuid('request_id').notNull(),
+  step: text('step').notNull().$type<OffboardingStep>(),
+  position: integer('position').notNull(),
+  automatic: boolean('automatic').notNull(),
+  status: text('status').notNull().default('PENDING').$type<OffboardingStepStatus>(),
+  error: text('error'),
+  note: text('note'),
+  doneByUserId: uuid('done_by_user_id'),
+  doneAt: timestamptz('done_at'),
+  attempts: integer('attempts').notNull().default(0),
+  availableAt: timestamptz('available_at'),
+  lockedUntil: timestamptz('locked_until'),
+  claimToken: uuid('claim_token'),
+});

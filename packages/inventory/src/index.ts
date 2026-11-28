@@ -988,3 +988,5 @@ export type {
   LineOutcome,
   RunError,
 } from './license-runs.js';
+export { OffboardingEngine } from './offboarding-runs.js';
+export type { ClaimedStep, OffboardingEngineOptions, StepOutcome } from './offboarding-runs.js';

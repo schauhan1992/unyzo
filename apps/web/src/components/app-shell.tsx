@@ -14,6 +14,7 @@ const WORKSPACE: NavItem[] = [
   { href: '/renewals', label: 'Renewals', icon: 'renewals' },
   { href: '/optimize', label: 'Optimize', icon: 'optimize' },
   { href: '/changes', label: 'Changes', icon: 'changes' },
+  { href: '/leavers', label: 'Leavers', icon: 'users' },
 ];
 
 const ADMIN: NavItem[] = [

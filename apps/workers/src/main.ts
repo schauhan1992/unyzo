@@ -1,5 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { InventorySyncEngine, LicenseRunEngine, purgeInactiveInventory } from '@unyzo/inventory';
+import {
+  InventorySyncEngine,
+  LicenseRunEngine,
+  OffboardingEngine,
+  purgeInactiveInventory,
+} from '@unyzo/inventory';
 import { GraphClient } from '@unyzo/microsoft-graph';
 import { OutboxDispatcher } from '@unyzo/outbox';
 import { resolveSecrets, WORKER_SECRETS } from '@unyzo/secrets';
@@ -61,6 +66,19 @@ const licenseRuns =
         }),
       })
     : null;
+// Offboarding (ADR-029) cuts off access with the same two apps.
+const offboarding =
+  clientId && clientSecret && actionsId && actionsSecret
+    ? new OffboardingEngine({
+        workerPool,
+        appPool,
+        graph: new GraphClient((url, init) => fetch(url, init), { clientId, clientSecret }),
+        actionsGraph: new GraphClient((url, init) => fetch(url, init), {
+          clientId: actionsId,
+          clientSecret: actionsSecret,
+        }),
+      })
+    : null;
 
 const stop = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -101,7 +119,15 @@ while (!stop.signal.aborted) {
     const changes = licenseRuns ? await licenseRuns.runOnce() : { claimed: 0, outcomes: [] };
     if (changes.claimed > 0) log('info', 'Processed license changes', changes);
 
-    if (outbox.claimed === 0 && syncs.claimed === 0 && changes.claimed === 0) {
+    const leavers = offboarding ? await offboarding.runOnce() : { claimed: 0, outcomes: [] };
+    if (leavers.claimed > 0) log('info', 'Processed offboarding steps', leavers);
+
+    if (
+      outbox.claimed === 0 &&
+      syncs.claimed === 0 &&
+      changes.claimed === 0 &&
+      leavers.claimed === 0
+    ) {
       await sleep(IDLE_POLL_MS, undefined, { signal: stop.signal });
     }
   } catch (error) {

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { defineRoute } from './contract.js';
 import { partnerRoutes } from './partners.js';
 import { licenseChangeRoutes } from './license-changes.js';
+import { offboardingRoutes } from './offboarding.js';
 import { portfolioRoutes } from './portfolio.js';
 import { reconciliationRoutes } from './reconciliation.js';
 
@@ -1308,6 +1309,7 @@ export const routes = {
   ...portfolioRoutes,
   ...licenseChangeRoutes,
   ...reconciliationRoutes,
+  ...offboardingRoutes,
 } as const;
 
 export type Routes = typeof routes;
